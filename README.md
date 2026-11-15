@@ -118,13 +118,22 @@ die App das und bietet den Sync-Marker an. Jede Kalibrierung schreibt ein
 Protokoll `Kalibrierung_<Zeit>_log.txt` in den Speicherordner (bei Fehlschlag
 oder Schwankung zusaetzlich die Messaufnahmen).
 
-**Sync-Marker (Windows, je Mikrofon):** Fuer Mikrofone mit schwankender
-Verzoegerung. Zu Beginn jeder Aufnahme blinkt ca. 6 s lang ein Feld im
-Aufnahmebereich, dazu Piepstoene. Nach dem Stoppen misst die App den Versatz
-genau in dieser Datei, schneidet den Anfang samt Marker ab (ca. 8 s, am naechsten
-Schluesselbild, das Bild wird nicht neu kodiert) und legt den Ton exakt
-darunter (Ton neu als AAC). Gelingt das nicht, bleibt die Datei unveraendert;
-das Aufnahme-Log nennt den Grund.
+**Sync-Marker (Windows, je Mikrofon, experimentell):** Nur fuer Ton, der
+ueber Lautsprecher ins Mikrofon kommt (z. B. ein auf dem PC laufendes Video).
+Zu Beginn jeder Aufnahme blinkt ca. 6 s lang ein Feld, dazu Piepstoene. Nach
+dem Stoppen misst die App den Versatz in dieser Datei, schneidet den Anfang
+samt Marker ab (ca. 8 s, am naechsten Schluesselbild, das Bild wird nicht neu
+kodiert) und legt den Ton darunter. Gelingt das nicht, bleibt die Datei
+unveraendert. Fuer die eigene Stimme NICHT verwenden: Im Tipp-Test (Notebook,
+16.11.2026) setzte der Marker den Ton ca. 290 ms zu frueh, die Kalibrierung
+allein lag bei ca. 30 ms. Fuer abgespielte Videos ist "Systemton" als
+Tonquelle die sauberere Wahl, wenn vorhanden.
+
+**Synchronitaet pruefen:** Aufnahmen mit VLC oder auf einem anderen Geraet
+ansehen. Der Windows-Standard-Player gab auf einem Testnotebook den Ton ca.
+250 ms verspaetet aus und taeuschte so einen Fehler vor. Objektive Messung:
+`tools/sync-messung/tipp_test.py` (Tastenklick gegen erscheinenden
+Buchstaben, ohne Player und Lautsprecher).
 
 **Aufnahmepruefung:** Nach dem Stoppen prueft FFmpeg die angeforderten Spuren
 und dekodiert den Anfang. Fehlende Spuren, unlesbare Dateien und bekannte
