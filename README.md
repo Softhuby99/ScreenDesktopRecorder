@@ -118,16 +118,16 @@ die App das und bietet den Sync-Marker an. Jede Kalibrierung schreibt ein
 Protokoll `Kalibrierung_<Zeit>_log.txt` in den Speicherordner (bei Fehlschlag
 oder Schwankung zusaetzlich die Messaufnahmen).
 
-**Sync-Marker (Windows, je Mikrofon, experimentell):** Nur fuer Ton, der
-ueber Lautsprecher ins Mikrofon kommt (z. B. ein auf dem PC laufendes Video).
+**Sync-Marker (Windows, je Mikrofon):** Misst den Versatz in jeder einzelnen
+Aufnahme und korrigiert ihn.
 Zu Beginn jeder Aufnahme blinkt ca. 6 s lang ein Feld, dazu Piepstoene. Nach
 dem Stoppen misst die App den Versatz in dieser Datei, schneidet den Anfang
 samt Marker ab (ca. 8 s, am naechsten Schluesselbild, das Bild wird nicht neu
 kodiert) und legt den Ton darunter. Gelingt das nicht, bleibt die Datei
-unveraendert. Fuer die eigene Stimme NICHT verwenden: Im Tipp-Test (Notebook,
-16.11.2026) setzte der Marker den Ton ca. 290 ms zu frueh, die Kalibrierung
-allein lag bei ca. 30 ms. Fuer abgespielte Videos ist "Systemton" als
-Tonquelle die sauberere Wahl, wenn vorhanden.
+unveraendert. Messhinweis: Im Tipp-Test (Notebook, 16.11.2026, Tastenklick
+gegen Buchstabe) lag die Kalibrierung allein bei ca. 30 ms, mit Marker kam der
+Klick ca. 290 ms zu frueh (siehe Backlog BL-09). Beim Ansehen abgespielter
+Videos wirkte die Aufnahme mit Marker am besten.
 
 **Synchronitaet pruefen:** Aufnahmen mit VLC oder auf einem anderen Geraet
 ansehen. Der Windows-Standard-Player gab auf einem Testnotebook den Ton ca.

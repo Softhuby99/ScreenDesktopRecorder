@@ -560,18 +560,18 @@ class MainWindow(ctk.CTk):
         self.offset_note_label.pack(side="left", padx=(10, 0))
         self.sync_marker_var = ctk.BooleanVar(value=False)
         self.sync_marker_chk = ctk.CTkCheckBox(
-            mic_card, text="Sync-Marker (experimentell): Versatz in jeder Aufnahme messen",
+            mic_card, text="Sync-Marker: Versatz in jeder Aufnahme messen und korrigieren",
             variable=self.sync_marker_var, command=self._on_sync_marker_toggle,
             font=("Segoe UI", 12), fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
         )
         self.sync_marker_chk.pack(fill="x", padx=14, pady=(8, 0), anchor="w")
         ctk.CTkLabel(
             mic_card,
-            text="Nur für Ton, der über Lautsprecher ins Mikrofon kommt (z. B. ein auf "
-                 "dem PC laufendes Video). Für die eigene Stimme nicht nötig – dort "
-                 "reicht „Ton kalibrieren“; der Marker kann den Ton sogar zu früh "
-                 "setzen. Zu Beginn blinkt ein Feld ca. 6 s mit Pieptönen, dieser "
-                 "Anfang wird danach weggeschnitten.",
+            text="Zu Beginn jeder Aufnahme blinkt ca. 6 s lang ein Feld mit Pieptönen "
+                 "(Lautsprecher an). Danach wird der Versatz genau dieser Aufnahme "
+                 "gemessen, der Ton angepasst und der Anfang weggeschnitten. Ergebnis "
+                 "mit VLC oder auf einem anderen Gerät prüfen – nicht mit dem "
+                 "Windows-Standard-Player.",
             font=("Segoe UI", 10), text_color=COLOR_TEXT_MUTED,
             anchor="w", wraplength=410, justify="left",
         ).pack(fill="x", padx=14)
@@ -1626,7 +1626,7 @@ class MainWindow(ctk.CTk):
             f"Aufnahme zu Aufnahme um {result['run_spread_ms']} ms (Rest {rest} ms). "
             f"Ein fester Wert ist hier nicht zuverlässig.\n\n"
             f"Der Ton-Versatz ist als Startwert auf {ms:+d} ms gesetzt.\n\n"
-            "Sync-Marker (experimentell) für dieses Mikrofon einschalten? Dann wird der "
+            "Sync-Marker für dieses Mikrofon einschalten? Dann wird der "
             "Versatz in jeder Aufnahme gemessen und korrigiert (kurzes Blinken und Piepen "
             "am Anfang, das danach weggeschnitten wird). Bitte das Ergebnis mit VLC oder "
             f"einem anderen Gerät prüfen – nicht mit dem Windows-Standard-Player.{log_hint}",
