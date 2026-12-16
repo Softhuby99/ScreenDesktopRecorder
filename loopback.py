@@ -26,6 +26,7 @@ TARGET_BUFFER_S = 0.05      # so viel Puffer, bevor echte Daten ausgegeben werde
 MAX_BUFFER_S = 0.25         # mehr Gepuffertes wird verworfen (Taktdrift, Stau)
 TICK_S = 0.01               # Schreibtakt
 CONNECT_TIMEOUT_S = 20.0    # so lange darf FFmpeg zum Verbinden brauchen
+START_PHASE_S = 2.0         # so lange nach dem Verbinden zählt Verworfenes als "Start"
 
 
 class LoopbackUnavailable(RuntimeError):
@@ -117,6 +118,12 @@ class PacedBuffer:
         self._lock = threading.Lock()
         self._primed = False
         self.dropped_frames = 0
+        # Aufteilung von dropped_frames: Rückstau beim Start (harmlos, FFmpeg
+        # öffnet noch die anderen Eingänge) vs. während der laufenden Aufnahme
+        # (Taktdrift/Stau - hörbarer Sprung möglich).
+        self.running = False
+        self.dropped_start_frames = 0
+        self.dropped_running_frames = 0
         self.silence_frames = 0
 
     def push(self, data: bytes):
@@ -128,7 +135,12 @@ class PacedBuffer:
                 cut = len(self._buf) - keep
                 cut -= cut % self.frame_bytes
                 del self._buf[:cut]
-                self.dropped_frames += cut // self.frame_bytes
+                n = cut // self.frame_bytes
+                self.dropped_frames += n
+                if self.running:
+                    self.dropped_running_frames += n
+                else:
+                    self.dropped_start_frames += n
 
     def clear(self):
         with self._lock:
@@ -241,8 +253,10 @@ class LoopbackSource:
         rate = self.info["rate"]
         parts = [f"{self.info.get('name') or '?'} ({rate} Hz, {self.info['channels']} Kan.)"]
         if b is not None:
-            parts.append(f"Stille aufgefüllt {b.silence_frames / rate:.1f} s, "
-                         f"verworfen {b.dropped_frames / rate * 1000:.0f} ms")
+            parts.append(f"Stille aufgefüllt {b.silence_frames / rate:.1f} s")
+            parts.append(f"verworfen beim Start {b.dropped_start_frames / rate * 1000:.0f} ms"
+                         f" (normal), während der Aufnahme "
+                         f"{b.dropped_running_frames / rate * 1000:.0f} ms")
         if self.error:
             parts.append(f"Fehler: {self.error}")
         return ", ".join(parts)
@@ -290,6 +304,8 @@ class LoopbackSource:
                 if pause_start is not None:
                     paused_total += now - pause_start
                     pause_start = None
+                if not self._buffer.running and now - t0 >= START_PHASE_S:
+                    self._buffer.running = True
                 due = int((now - t0 - paused_total) * rate) - self.sent_frames
                 if due > 0:
                     # Nach langer Blockade (z. B. suspendiertes FFmpeg ohne

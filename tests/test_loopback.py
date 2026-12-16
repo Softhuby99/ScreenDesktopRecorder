@@ -31,6 +31,14 @@ class PacedBufferTest(unittest.TestCase):
         self.assertEqual(self.b.dropped_frames, 250)
         self.assertEqual(len(self.b.take(50)), 200)
 
+    def test_drops_split_start_vs_running(self):
+        self.b.push(b"\x02" * 4 * 300)                      # vor dem Start
+        self.b.running = True
+        self.b.push(b"\x02" * 4 * 250)                      # während der Aufnahme
+        self.assertEqual(self.b.dropped_start_frames, 250)
+        self.assertEqual(self.b.dropped_running_frames, 250)
+        self.assertEqual(self.b.dropped_frames, 500)
+
     def test_clear(self):
         self.b.push(b"\x01" * 4 * 60)
         self.b.clear()
@@ -105,6 +113,25 @@ class LoopbackSourceTest(unittest.TestCase):
             except socket.timeout:
                 pass
         self.assertNotIn(b"\x07\x00", got)
+
+    def test_start_phase_then_running_in_summary(self):
+        be = FakeBackend(rate=1000)
+        with mock.patch.object(lb, "START_PHASE_S", 0.2):
+            src = lb.LoopbackSource(backend=be)
+            args = src.start()
+            self.addCleanup(src.stop)
+            be.on_data(b"\x01\x00" * 400)                    # Rückstau vor dem Verbinden
+            c = self._connect(args)
+            time.sleep(0.4)
+            self.assertTrue(src._buffer.running)
+            c.settimeout(0.1)
+            try:
+                c.recv(65536)
+            except socket.timeout:
+                pass
+        s = src.summary()
+        self.assertIn("verworfen beim Start 350 ms", s)
+        self.assertIn("während der Aufnahme 0 ms", s)
 
     def test_unavailable(self):
         src = lb.LoopbackSource(backend=FakeBackend(fail="kein WASAPI"))
