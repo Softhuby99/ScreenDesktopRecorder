@@ -18,6 +18,10 @@ sounddevice>=0.4.7
 # gepinnt, damit PyInstaller sie zuverlaessig findet)
 pillow>=10.2.0
 
+# Systemton digital mitschneiden (WASAPI-Loopback, siehe loopback.py) -
+# nur Windows; ohne NumPy, Apache-2.0
+pyaudiowpatch>=0.2.12.7; sys_platform == "win32"
+
 # ----------------------------------------------------------------------------
 # Nur zum ERSTELLEN der Windows-EXE noetig, nicht zur Laufzeit:
 #   pip install pyinstaller

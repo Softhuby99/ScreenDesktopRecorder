@@ -142,3 +142,11 @@ MIC_GAIN_STEPS = 25          # Schrittweite des Sliders
 AUDIO_OFFSET_MIN_MS = -1000
 AUDIO_OFFSET_MAX_MS = 1000
 AUDIO_OFFSET_STEPS = 200     # -> 10-ms-Schritte
+
+# Systemton (WASAPI-Loopback, siehe loopback.py / plan-systemton.md)
+SYSTEM_GAIN_MIN = 0.1
+SYSTEM_GAIN_MAX = 2.0
+SYSTEM_GAIN_DEFAULT = 1.0
+SYSTEM_GAIN_STEPS = 19
+# Schlüssel des Systemtons im Versatz-Speicher (neben den Mikrofon-IDs)
+SYSTEM_OFFSET_KEY = "__systemton__"

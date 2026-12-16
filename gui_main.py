@@ -52,6 +52,7 @@ from config import (
     METER_REFRESH_MS, MIC_GAIN_DEFAULT, MIC_GAIN_MAX, MIC_GAIN_MIN, MIC_GAIN_STEPS,
     MODE_FULLSCREEN, MODE_OPTIONS, MODE_REGION,
     NO_AUDIO_LABEL, PRESET_OPTIONS, QSV_ENCODERS,
+    SYSTEM_GAIN_DEFAULT, SYSTEM_GAIN_MAX, SYSTEM_GAIN_MIN, SYSTEM_GAIN_STEPS, SYSTEM_OFFSET_KEY,
     RADIUS_LG, RADIUS_MD, RADIUS_SM,
 )
 
@@ -72,7 +73,7 @@ from diagnosis import (
 )
 from ffmpeg_utils import check_encoder_available, check_qsv_available, get_ffmpeg_path
 from gui_logic import (
-    CLOSE_CANCEL, CLOSE_SAVE, close_choice, log_stderr, post_allowed,
+    CLOSE_CANCEL, CLOSE_SAVE, SOURCE_SYSTEM, close_choice, log_stderr, post_allowed,
     recording_running, recording_source_kind, remove_partial_output,
     wait_for_recorder_startup, wait_for_workers,
 )
@@ -587,6 +588,60 @@ class MainWindow(ctk.CTk):
             fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
         ).pack(fill="x", padx=14, pady=(10, 14), anchor="w")
 
+        # ---------------- Systemton digital mitschneiden (plan-systemton.md) --
+        sys_card = self._make_card(scroll)
+        self._card_title(sys_card, "Systemton (digital mitschneiden)")
+        self.system_audio_var = ctk.BooleanVar(value=False)
+        self.system_audio_chk = ctk.CTkCheckBox(
+            sys_card, text="Systemton mit aufnehmen (was der PC abspielt)",
+            variable=self.system_audio_var, command=self._on_system_audio_toggle,
+            font=("Segoe UI", 12), fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+        )
+        self.system_audio_chk.pack(fill="x", padx=14, pady=(0, 4), anchor="w")
+        row = self._labeled_row(sys_card, "Lautstärke")
+        self.system_gain_label = ctk.CTkLabel(
+            row, text="1.0×", font=("Segoe UI", 12), text_color=COLOR_TEXT_MUTED, width=48,
+        )
+        self.system_gain_label.pack(side="right")
+        self.system_gain_var = ctk.DoubleVar(value=SYSTEM_GAIN_DEFAULT)
+        ctk.CTkSlider(
+            row, from_=SYSTEM_GAIN_MIN, to=SYSTEM_GAIN_MAX,
+            number_of_steps=SYSTEM_GAIN_STEPS, variable=self.system_gain_var,
+            command=lambda v: self.system_gain_label.configure(text=f"{float(v):.1f}×"),
+            fg_color=COLOR_BG_INPUT, progress_color=COLOR_ACCENT,
+            button_color=COLOR_ACCENT, button_hover_color=COLOR_ACCENT_HOVER,
+        ).pack(side="right", fill="x", expand=True, padx=(0, 10))
+        sys_row = ctk.CTkFrame(sys_card, fg_color="transparent")
+        sys_row.pack(fill="x", padx=14, pady=(6, 0))
+        self.system_calib_btn = ctk.CTkButton(
+            sys_row, text="🎯  Systemton kalibrieren", width=170, height=30,
+            font=("Segoe UI", 12), corner_radius=8,
+            fg_color=COLOR_BG_INPUT, hover_color=COLOR_ACCENT_HOVER,
+            command=lambda: self._start_calibration(target="system"),
+        )
+        self.system_calib_btn.pack(side="left")
+        self.system_note_label = ctk.CTkLabel(
+            sys_row, text="", font=("Segoe UI", 11), text_color=COLOR_TEXT_MUTED, anchor="w",
+        )
+        self.system_note_label.pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(
+            sys_card,
+            text="Nimmt den Ton des Windows-Standard-Wiedergabegeräts digital auf – ohne "
+                 "Lautsprecher und Mikrofon, also ohne Blechklang und Lüfter. Wird mit "
+                 "dem Mikrofon gemischt, wenn eines gewählt ist. Mit Lautsprechern hört "
+                 "das Mikrofon den Systemton zusätzlich (Echo) – dann Kopfhörer nutzen "
+                 "oder als Tonquelle „Kein Audio“ wählen.",
+            font=("Segoe UI", 10), text_color=COLOR_TEXT_MUTED,
+            anchor="w", wraplength=410, justify="left",
+        ).pack(fill="x", padx=14, pady=(6, 14))
+        if not IS_WINDOWS:
+            self.system_audio_chk.configure(state="disabled")
+            self.system_calib_btn.configure(state="disabled")
+            self.system_note_label.configure(
+                text="nur unter Windows – unter Linux „Monitor“-Quelle wählen")
+        else:
+            self._show_system_note()
+
         # ---------------- Lautsprecher-Karte (nur Vorschau, keine Aufnahme) --
         speaker_card = self._make_card(scroll)
         self._card_title(speaker_card, "Lautsprecher (Systemton-Vorschau)")
@@ -723,6 +778,15 @@ class MainWindow(ctk.CTk):
             self._on_gain_change(gain)
         except (TypeError, ValueError):
             pass
+        if isinstance(s.get("system_audio"), bool) and IS_WINDOWS:
+            self.system_audio_var.set(s["system_audio"])
+        try:
+            sg = float(s.get("system_gain", SYSTEM_GAIN_DEFAULT))
+            sg = max(SYSTEM_GAIN_MIN, min(SYSTEM_GAIN_MAX, sg))
+            self.system_gain_var.set(sg)
+            self.system_gain_label.configure(text=f"{sg:.1f}×")
+        except (TypeError, ValueError):
+            pass
         if isinstance(s.get("denoise"), bool):
             self.denoise_var.set(s["denoise"])
         try:
@@ -759,6 +823,8 @@ class MainWindow(ctk.CTk):
             "preset": self.preset_var.get(),
             "mic_gain": round(float(self.mic_gain_var.get()), 3),
             "denoise": bool(self.denoise_var.get()),
+            "system_audio": bool(self.system_audio_var.get()),
+            "system_gain": round(float(self.system_gain_var.get()), 2),
             "audio_offset_ms": self._audio_offset_ms(),
             "audio_offsets": self._audio_offsets,
             "sync_markers": self._sync_markers,
@@ -1508,7 +1574,31 @@ class MainWindow(ctk.CTk):
         t = getattr(self, "_syncfix_thread", None)
         return t is not None and t.is_alive()
 
-    def _start_calibration(self):
+    # ---- Systemton --------------------------------------------------
+    def _system_audio_enabled(self) -> bool:
+        return IS_WINDOWS and bool(self.system_audio_var.get())
+
+    def _on_system_audio_toggle(self):
+        self._save_settings()
+        if self._system_audio_enabled() and self.sync_marker_var.get():
+            self._set_status("Hinweis: Bei aktivem Systemton wird der Sync-Marker "
+                             "übersprungen.", COLOR_WARNING)
+
+    def _show_system_note(self):
+        entry = stored_offset(self._audio_offsets, SYSTEM_OFFSET_KEY)
+        text = offset_note(entry)
+        if entry:
+            text = f"{entry['ms']:+d} ms, {text}"
+        try:
+            self.system_note_label.configure(text=text)
+        except Exception:
+            pass
+
+    def _system_offset_ms(self) -> int:
+        entry = stored_offset(self._audio_offsets, SYSTEM_OFFSET_KEY)
+        return int(entry["ms"]) if entry else 0
+
+    def _start_calibration(self, target: str = "mic"):
         if self._closing or self._calibrating() or self.recorder is not None:
             return
         if self._syncfix_active():
@@ -1517,13 +1607,14 @@ class MainWindow(ctk.CTk):
             return
         if self.benchmark_thread is not None and self.benchmark_thread.is_alive():
             return
-        label = self.audio_var.get()
-        ident = self._current_audio_ident()
+        system = target == "system"
+        label = "Systemton (digital)" if system else self.audio_var.get()
+        ident = SYSTEM_OFFSET_KEY if system else self._current_audio_ident()
         if not ident:
             messagebox.showinfo("Ton kalibrieren",
                                 "Bitte zuerst ein Mikrofon als Tonquelle wählen.")
             return
-        if looks_like_system_audio(label):
+        if not system and looks_like_system_audio(label):
             messagebox.showinfo("Ton kalibrieren",
                                 "Die Kalibrierung ist für Mikrofone gedacht. Beim Systemton "
                                 "ist keine Korrektur nötig.")
@@ -1538,12 +1629,16 @@ class MainWindow(ctk.CTk):
                                    "Der gewählte Bereich ist für das Blinkfeld zu klein. "
                                    "Bitte einen größeren Bereich oder Vollbild wählen.")
             return
+        hints = ("• Lautsprecher oder Kopfhörer – egal, der Ton wird digital abgegriffen\n"
+                 "• Windows-Lautstärke nicht stumm\n"
+                 "• etwa eine Minute warten, keine anderen Töne abspielen\n\n") if system else (
+                 "• Lautsprecher einschalten (kein geschlossener Kopfhörer)\n"
+                 "• Lautstärke mittel\n"
+                 "• etwa eine Minute ruhig sein\n\n")
         if not messagebox.askokcancel(
             "Ton kalibrieren",
             f"Gemessen wird für:\n{label}\n\n"
-            "• Lautsprecher einschalten (kein geschlossener Kopfhörer)\n"
-            "• Lautstärke mittel\n"
-            "• etwa eine Minute ruhig sein\n\n"
+            f"{hints}"
             "Ein Feld blinkt in drei Durchläufen je 5-mal, dazu ertönen Pieptöne. "
             "Aufgenommen wird mit denselben Einstellungen wie bei einer echten "
             "Aufnahme (Bereich, Bildrate, Preset).",
@@ -1553,18 +1648,21 @@ class MainWindow(ctk.CTk):
         self._pause_meters()
         self._flash_delays = []
         self._open_flash_window(plan, "Ton wird kalibriert – bitte nicht verdecken")
-        for btn in (self.calib_btn, self.bench_btn, self.start_btn):
+        for btn in (self.calib_btn, self.system_calib_btn, self.bench_btn, self.start_btn):
             btn.configure(state="disabled")
-        self.offset_note_label.configure(text="Messung wird vorbereitet ...")
+        self._calib_note_label = self.system_note_label if system else self.offset_note_label
+        self._calib_note_label.configure(text="Messung wird vorbereitet ...")
         self._calib_ident = ident
         folder = self.path_var.get().strip()
         self._calib_thread = CalibrationThread(
             record_settings={
                 "fps": self.fps_var.get(), "encoder": self.encoder_var.get(),
                 "preset": self.preset_var.get(), "mode_region": mode_region,
-                "region": self.region if mode_region else None, "audio_device": ident,
+                "region": self.region if mode_region else None,
+                "audio_device": None if system else ident,
                 "gain": self.mic_gain_var.get(), "denoise": self.denoise_var.get(),
                 "screen_size": self._current_screen_size(),
+                "system_audio": system, "system_gain": self.system_gain_var.get(),
             },
             crop=plan["crop"],
             log_dir=folder if os.path.isdir(folder) else None,
@@ -1577,7 +1675,7 @@ class MainWindow(ctk.CTk):
         self._calib_thread.start()
 
     def _calib_progress(self, text: str):
-        self.offset_note_label.configure(text=text)
+        getattr(self, "_calib_note_label", self.offset_note_label).configure(text=text)
 
     def _close_calibration(self):
         self._close_flash_window()
@@ -1585,6 +1683,7 @@ class MainWindow(ctk.CTk):
             btn.configure(state="normal")
         if IS_WINDOWS:
             self.calib_btn.configure(state="normal")
+            self.system_calib_btn.configure(state="normal")
         try:
             self._resume_meters()
         except Exception:
@@ -1599,6 +1698,7 @@ class MainWindow(ctk.CTk):
                     if result.get("log_path") else "")
         if not result.get("ok"):
             self._show_offset_note(self._current_audio_ident())
+            self._show_system_note()
             messagebox.showwarning("Kalibrierung nicht möglich",
                                    (result.get("reason") or "Unbekannter Fehler.") + log_hint)
             return
@@ -1607,11 +1707,23 @@ class MainWindow(ctk.CTk):
         self._audio_offsets = remember_offset(self._audio_offsets, ident, ms, SOURCE_CALIBRATED)
         if ident == self._current_audio_ident():
             self._apply_stored_offset(ident)
+        self._show_system_note()
         self._save_settings()
         what = (f"Der Ton kommt {late} ms zu spät." if late > 0 else
                 f"Der Ton kommt {-late} ms zu früh." if late < 0 else
                 "Ton und Bild sind bereits synchron.")
         rest = ", ".join(f"{r:+d}" for r in result.get("rest_ms", []))
+        if ident == SYSTEM_OFFSET_KEY:
+            messagebox.showinfo(
+                "Systemton kalibriert",
+                f"{what}\nSystemton-Versatz auf {ms:+d} ms gesetzt und gespeichert.\n\n"
+                f"Gegenprobe über {result['good_runs']} Durchläufe: Rest {rest} ms "
+                f"(Schwankung {result['run_spread_ms']} ms)."
+                + ("" if result.get("stable") else
+                   "\n\nDie Werte schwanken stärker als erwartet – bitte wiederholen.")
+                + log_hint,
+            )
+            return
         if result.get("stable"):
             messagebox.showinfo(
                 "Kalibrierung abgeschlossen",
@@ -1639,6 +1751,7 @@ class MainWindow(ctk.CTk):
 
     def _calib_error(self, message: str):
         self._close_calibration()
+        self._show_system_note()
         self._show_offset_note(self._current_audio_ident())
         messagebox.showerror("Kalibrierung fehlgeschlagen", message)
 
@@ -1660,6 +1773,10 @@ class MainWindow(ctk.CTk):
         if not IS_WINDOWS or audio_only or not audio_device:
             return None
         if not self._sync_markers.get(audio_device) or looks_like_system_audio(audio_label):
+            return None
+        if self._system_audio_enabled():
+            # Der Piepton käme doppelt an (digital und über das Mikrofon).
+            self._marker_skip_reason = "Systemton aktiv (Piepton käme doppelt an)"
             return None
         plan = self._plan_flash_field(self._capture_area(mode_region, region))
         if plan is None:
@@ -1749,7 +1866,7 @@ class MainWindow(ctk.CTk):
         if audio_only:
             mode_region = False
             region = None
-            if not audio_device:
+            if not audio_device and not self._system_audio_enabled():
                 messagebox.showwarning(
                     "Keine Audioquelle",
                     "Bitte im Audio-Tab zuerst eine Aufnahmequelle "
@@ -1789,6 +1906,10 @@ class MainWindow(ctk.CTk):
             # Auf dem GUI-Thread ermittelt - siehe _current_screen_size().
             "screen_size": self._current_screen_size(),
             "marker_keyframes": self._marker_plan is not None,
+            # Systemton (loopback.py)
+            "system_audio": self._system_audio_enabled(),
+            "system_gain": float(self.system_gain_var.get()),
+            "system_offset_ms": self._system_offset_ms(),
         }
 
         # Für _on_recording_started() (siehe dort): merken, WELCHER Modus
@@ -1802,9 +1923,15 @@ class MainWindow(ctk.CTk):
         # Merken, ob ueberhaupt eine Tonquelle im Spiel war - nur dann ist
         # eine fehlende Audiospur in der fertigen Datei ein Befund und
         # keine voellig normale Bild-ohne-Ton-Aufnahme.
-        self._recording_had_audio = bool(settings.get("audio_device")) or audio_only
+        self._recording_had_audio = (bool(settings.get("audio_device")) or audio_only
+                                     or bool(settings.get("system_audio")))
         # Quelltyp fuer Diagnose und Stille-Hinweis (Mikrofon/Systemton/unbekannt)
-        self._recording_source_kind = recording_source_kind(audio_label, self.audio_map)
+        self._recording_source_kind = (
+            SOURCE_SYSTEM if settings.get("system_audio") and not settings.get("audio_device")
+            else recording_source_kind(audio_label, self.audio_map))
+        self._rec_system_note = (
+            f"an, Lautstärke {settings['system_gain']:.1f}×, Versatz "
+            f"{settings['system_offset_ms']:+d} ms" if settings.get("system_audio") else "aus")
 
         # Gewaehlte Einstellungen (v. a. die Tonquelle) fuer den naechsten
         # Programmstart merken.
@@ -1929,6 +2056,7 @@ class MainWindow(ctk.CTk):
                 pass
             self.mini_panel = None
 
+        self._rec_loopback_summary = getattr(rec, "loopback_summary", "") if rec else ""
         self.deiconify()
         self.lift()
         self.recorder = None
@@ -2100,6 +2228,9 @@ class MainWindow(ctk.CTk):
                 output = getattr(self, "_rec_output_device", None)
                 f.write(f"Ausgabegerät:   {output or 'nicht ermittelbar'} (Windows-Standardgerät beim Aufnahmestart)\n")
                 f.write(f"Ton-Versatz:    {getattr(self, '_rec_offset_note', '0 ms')}\n")
+                f.write(f"Systemton:      {getattr(self, '_rec_system_note', 'aus')}\n")
+                if getattr(self, "_rec_loopback_summary", ""):
+                    f.write(f"                {self._rec_loopback_summary}\n")
                 f.write("\nFFmpeg-Kommando:\n")
                 f.write("-" * 60 + "\n")
                 f.write(" ".join(command) if command else "(nicht erfasst)")

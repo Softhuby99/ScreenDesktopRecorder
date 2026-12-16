@@ -29,6 +29,7 @@ import time
 import psutil
 
 from ffmpeg_utils import build_record_command, get_ffmpeg_path
+from loopback import LoopbackSource, LoopbackUnavailable
 from recording_validation import validate_recording
 from platform_utils import get_subprocess_flags
 
@@ -94,6 +95,11 @@ class RecorderThread(threading.Thread):
 
         # Ergebnis von run(): None = noch nicht beendet
         self.success: bool | None = None
+
+        # Systemton (WASAPI-Loopback, siehe loopback.py) - nur wenn gewählt
+        self._loopback: LoopbackSource | None = None
+        self.loopback_summary: str = ""
+        self._loopback_factory = LoopbackSource       # in Tests austauschbar
 
     # ==================================================================
     # ÖFFENTLICHE API (wird vom GUI-Thread aufgerufen)
@@ -170,6 +176,8 @@ class RecorderThread(threading.Thread):
             self._ps_process.resume()
         except Exception:
             return False
+        if self._loopback is not None:
+            self._loopback.resume()
         self._paused_total += self._clock() - self._pause_started
         self._pause_started = 0.0
         self._is_paused = False
@@ -194,6 +202,10 @@ class RecorderThread(threading.Thread):
                 self._resume_locked()
             else:
                 try:
+                    # Systemton der Pause verwerfen (sonst landet er nach
+                    # dem Fortsetzen in der Datei) - VOR dem Anhalten.
+                    if self._loopback is not None:
+                        self._loopback.pause()
                     # ---- PAUSIEREN (SIGSTOP / SuspendThread) ----
                     self._ps_process.suspend()
                     self._pause_started = self._clock()
@@ -248,6 +260,7 @@ class RecorderThread(threading.Thread):
         try:
             self._run()
         finally:
+            self._stop_loopback()
             # Ausnahmepfade: Erfassungsdauer trotzdem setzen (dann 0.0 bzw.
             # der bis dahin erreichte Wert) - idempotent, erster Wert gewinnt.
             self._freeze_capture_seconds()
@@ -270,10 +283,27 @@ class RecorderThread(threading.Thread):
             )
             return self._process
 
+    def _stop_loopback(self):
+        """Systemton-Quelle beenden und Zusammenfassung fürs Log merken."""
+        lb, self._loopback = self._loopback, None
+        if lb is None:
+            return
+        try:
+            lb.stop()
+        except Exception:
+            pass
+        try:
+            self.loopback_summary = lb.summary()
+        except Exception:
+            self.loopback_summary = "?"
+
     def _finish(self, success: bool):
         # Vor dem Callback einfrieren, damit der Empfänger immer einen
         # festen Wert sieht (Ausnahmepfade: 0.0).
         self._freeze_capture_seconds()
+        # Systemton erst NACH dem Finalisieren von FFmpeg beenden (FFmpeg
+        # liest bis zum 'q'); Zusammenfassung steht dann fürs Log bereit.
+        self._stop_loopback()
         self.success = success
         self._emit(self.on_stopped, self.output_path, success)
 
@@ -283,6 +313,20 @@ class RecorderThread(threading.Thread):
                 # Abbruch vor dem Start: nichts starten.
                 self._finish(False)
                 return
+            system_args = None
+            if self.settings.get("system_audio"):
+                try:
+                    self._loopback = self._loopback_factory()
+                    system_args = self._loopback.start()
+                except LoopbackUnavailable as exc:
+                    self._loopback = None
+                    self.error_message = (f"Systemton lässt sich nicht aufnehmen: {exc}\n"
+                                          "Bitte den Haken \"Systemton mit aufnehmen\" "
+                                          "abwählen oder ein anderes Wiedergabegerät wählen.")
+                    self.loopback_summary = f"nicht verfügbar ({exc})"
+                    self._emit(self.on_error, self.error_message)
+                    self._finish(False)
+                    return
             cmd = build_record_command(
                 output_path=self.settings["output_path"],
                 fps=self.settings["fps"],
@@ -302,6 +346,9 @@ class RecorderThread(threading.Thread):
                 # erzeugen (siehe platform_utils.get_screen_size-Docstring).
                 screen_size=self.settings.get("screen_size"),
                 audio_offset_ms=self.settings.get("audio_offset_ms", 0),
+                system_audio_args=system_args,
+                system_gain=self.settings.get("system_gain", 1.0),
+                system_offset_ms=self.settings.get("system_offset_ms", 0),
             )
             self.command = list(cmd)
 

@@ -480,6 +480,30 @@ def _build_audio_filter_args(gain: float, denoise: bool, wallclock_sync: bool = 
     return ["-af", ",".join(filters)] if filters else []
 
 
+def build_mix_filter(mic_index: int | None, system_index: int, gain: float,
+                     denoise: bool, system_gain: float) -> str:
+    """
+    -filter_complex für Systemton (Loopback), optional gemischt mit dem
+    Mikrofon. Die Mikrofon-Kette entspricht _build_audio_filter_args;
+    amix ohne Normalisierung (sonst würde jede Quelle halbiert), danach ein
+    Begrenzer gegen Übersteuern der Summe. Ausgang: [aout].
+    """
+    def chain(index: int, g: float, dn: bool) -> str:
+        parts = ["aresample=async=1"]
+        if dn:
+            parts.append("afftdn")
+        if g is not None and abs(g - 1.0) > 0.005:
+            parts.append(f"volume={g:.3f}")
+        return f"[{index}:a]" + ",".join(parts)
+
+    sys_chain = chain(system_index, system_gain, False)
+    if mic_index is None:
+        return f"{sys_chain},alimiter=limit=0.95[aout]"
+    return (f"{chain(mic_index, gain, denoise)}[mic];{sys_chain}[sys];"
+            "[mic][sys]amix=inputs=2:duration=longest:normalize=0,"
+            "alimiter=limit=0.95[aout]")
+
+
 def _gop_size(fps: str) -> str:
     """
     Keyframe-Abstand: IMMER 2 Sekunden, unabhängig von der gewählten
@@ -550,10 +574,13 @@ def build_video_encoder_args(encoder: str, preset: str, fps: str = "30") -> list
 def build_output_args(
     encoder: str, preset: str, has_audio: bool, audio_only: bool = False,
     gain: float = 1.0, denoise: bool = False, fps: str = "30",
-    wallclock_sync: bool = False,
+    wallclock_sync: bool = False, audio_filters: bool = True,
 ) -> list:
     """
     Baut die Encoding-Parameter - identisch auf allen Plattformen.
+
+    audio_filters=False: keine '-af'-Kette (die Tonfilter stehen dann im
+    -filter_complex, siehe build_mix_filter).
 
     Bei audio_only=True wird JEDER Video-Parameter ausgelassen (kein
     Encoder, kein CRF, kein Preset) - es gibt schlicht keinen
@@ -564,7 +591,8 @@ def build_output_args(
     has_audio=False ist.
     """
     audio_filter_args = (
-        _build_audio_filter_args(gain, denoise, wallclock_sync) if has_audio else []
+        _build_audio_filter_args(gain, denoise, wallclock_sync)
+        if has_audio and audio_filters else []
     )
 
     if audio_only:
@@ -611,9 +639,16 @@ def build_record_command(
     screen_size: tuple[int, int] | None = None,
     audio_offset_ms: int = 0,
     marker_keyframes: bool = False,
+    system_audio_args: list | None = None,
+    system_gain: float = 1.0,
+    system_offset_ms: int = 0,
 ) -> list:
     """
     Setzt das vollständige FFmpeg-Aufnahmekommando zusammen.
+
+    system_audio_args: Eingabeparameter des Systemtons (loopback.LoopbackSource
+    .start()) - dann wird er mit aufgenommen bzw. mit dem Mikrofon gemischt.
+    system_gain/system_offset_ms: Lautstärke und Versatz des Systemtons.
 
     marker_keyframes: Sync-Marker aktiv (siehe syncfix.py) - in den ersten
     MARKER_KEYFRAME_WINDOW_S Sekunden alle 0,5 s ein Schlüsselbild, damit
@@ -636,7 +671,8 @@ def build_record_command(
     Zeiturspruenge; isync waere ohne explizite Uhrenabbildung falsch.
     audio_offset_ms korrigiert einen gemessenen konstanten Versatz.
     """
-    if audio_only and not audio_device:
+    has_system = bool(system_audio_args)
+    if audio_only and not audio_device and not has_system:
         raise ValueError("Fuer eine Tonaufnahme muss eine Audioquelle gewaehlt sein.")
     wallclock_sync = False
 
@@ -672,6 +708,15 @@ def build_record_command(
         audio_device, wallclock_sync=wallclock_sync,
         offset_ms=0 if audio_only else int(audio_offset_ms or 0),
     )
+    next_index = 1 if audio_device else 0
+    mic_index = 0 if audio_device else None
+    system_index = None
+    if has_system:
+        if system_offset_ms and not audio_only:
+            cmd += ["-itsoffset", f"{system_offset_ms / 1000:.3f}"]
+        cmd += list(system_audio_args)
+        system_index = next_index
+        next_index += 1
 
     use_ddagrab = False
     if not audio_only:
@@ -681,18 +726,22 @@ def build_record_command(
             use_ddagrab=use_ddagrab, wallclock_sync=wallclock_sync,
         )
 
-    has_audio = bool(audio_device) or audio_only
+    has_audio = bool(audio_device) or audio_only or has_system
     # Explizite Pflichtspuren statt automatischer Streamauswahl.
-    if audio_device:
+    if has_system:
+        cmd += ["-filter_complex",
+                build_mix_filter(mic_index, system_index, gain, denoise, system_gain),
+                "-map", "[aout]"]
+    elif audio_device:
         cmd += ["-map", "0:a:0"]
     if not audio_only:
-        cmd += ["-map", "1:v:0" if audio_device else "0:v:0"]
+        cmd += ["-map", f"{next_index}:v:0"]
     # Muss VOR den Encoder-Optionen stehen: holt die GPU-Bilder von
     # ddagrab in den Hauptspeicher (bei gdigrab/x11grab leer).
     cmd += build_video_filter_args(use_ddagrab)
     cmd += build_output_args(
         encoder, preset, has_audio, audio_only=audio_only, gain=gain, denoise=denoise,
-        fps=fps, wallclock_sync=wallclock_sync,
+        fps=fps, wallclock_sync=wallclock_sync, audio_filters=not has_system,
     )
     # ABSICHTLICH KEIN "-shortest" mehr: Video- und Audio-Input laufen beide
     # durchgehend und werden gemeinsam per 'q' beendet, sollten also ohnehin

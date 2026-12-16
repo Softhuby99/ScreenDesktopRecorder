@@ -276,6 +276,39 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(r["true_ms"][0], 760)
         self.assertIn("+250 ms", open(r["log_path"], encoding="utf-8").read())
 
+    def test_system_audio_calibration_uses_loopback(self):
+        calls, lbs = [], []
+
+        class FakeLB:
+            def __init__(self):
+                self.stopped = False
+                lbs.append(self)
+
+            def start(self):
+                return ["-f", "s16le", "-i", "tcp://127.0.0.1:1"]
+
+            def stop(self):
+                self.stopped = True
+
+        lat = iter([40, 2, -3])
+        with mock.patch.object(c, "build_record_command",
+                               side_effect=lambda *a, **k: calls.append(k) or ["x"]):
+            t = c.CalibrationThread(
+                {"fps": "30", "audio_device": None, "system_audio": True, "system_gain": 0.8},
+                None, log_dir=self.tmp, on_finish=lambda r: res.append(r),
+                player_factory=FakePlayer, popen=FakeProcess,
+                analyze=lambda p, crop: run_result(next(lat)), loopback_factory=FakeLB)
+            res = []
+            t.start()
+            t.join(5)
+        self.assertEqual(len(lbs), 3)
+        self.assertTrue(all(x.stopped for x in lbs))
+        self.assertEqual([k["system_offset_ms"] for k in calls], [0, -40, -40])
+        self.assertTrue(all(k["audio_offset_ms"] == 0 for k in calls))
+        self.assertTrue(all(k["system_audio_args"] for k in calls))
+        self.assertEqual(res[0]["correction_ms"], -40)
+        self.assertIn("Systemton (digital)", open(res[0]["log_path"], encoding="utf-8").read())
+
     def test_two_failures_stop_early(self):
         calls = []
         ev = self._run(lambda p, crop: calls.append(1) or run_result(0, ok=False))

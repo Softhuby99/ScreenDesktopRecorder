@@ -129,6 +129,15 @@ gegen Buchstabe) lag die Kalibrierung allein bei ca. 30 ms, mit Marker kam der
 Klick ca. 290 ms zu frueh (siehe Backlog BL-09). Beim Ansehen abgespielter
 Videos wirkte die Aufnahme mit Marker am besten.
 
+**Systemton digital mitschneiden (Windows):** Im Audio-Tab "Systemton mit
+aufnehmen" anhaken. Der Ton des Windows-Standard-Wiedergabegeraets wird per
+WASAPI-Loopback (PyAudioWPatch) digital abgegriffen - auch ohne "Stereomix" -
+und mit dem Mikrofon gemischt (eigener Lautstaerkeregler). Ohne Mikrofon
+("Kein Audio") wird nur der Systemton aufgenommen. "Systemton kalibrieren"
+misst dessen Versatz. Mit Lautsprechern hoert das Mikrofon den Systemton
+zusaetzlich (Echo) - dann Kopfhoerer nutzen. Der Sync-Marker wird bei aktivem
+Systemton uebersprungen. Details: `plan-systemton.md`.
+
 **Synchronitaet pruefen:** Aufnahmen mit VLC oder auf einem anderen Geraet
 ansehen. Der Windows-Standard-Player gab auf einem Testnotebook den Ton ca.
 250 ms verspaetet aus und taeuschte so einen Fehler vor. Objektive Messung:

@@ -59,8 +59,14 @@ jobs:
             --add-binary "bin\ffmpeg.exe;bin" `
             --collect-all customtkinter `
             --collect-all sounddevice `
+            --collect-all pyaudiowpatch `
+            --hidden-import "_portaudiowpatch" `
             --hidden-import "PIL._tkinter_finder" `
             main.py
+
+      - name: Pruefen, dass PyAudioWPatch (Systemton) importierbar ist
+        run: |
+          python -c "import pyaudiowpatch; print('PyAudioWPatch OK')"
 
       - name: EXE als Download-Artefakt bereitstellen
         uses: actions/upload-artifact@v4

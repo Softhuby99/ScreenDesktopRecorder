@@ -38,6 +38,7 @@ from datetime import date, datetime
 
 from config import AUDIO_OFFSET_MAX_MS, AUDIO_OFFSET_MIN_MS
 from ffmpeg_utils import build_record_command, get_ffmpeg_path
+from loopback import LoopbackSource
 from platform_utils import get_subprocess_flags
 
 # ---------------------------------------------------------------------------
@@ -713,7 +714,7 @@ class CalibrationThread(threading.Thread):
     def __init__(self, record_settings: dict, crop, log_dir: str | None = None,
                  runs: int = CALIB_RUNS, on_flash=None, flash_delays=None, on_progress=None,
                  on_finish=None, on_error=None, player_factory=BeepPlayer,
-                 popen=subprocess.Popen, analyze=analyze_file):
+                 popen=subprocess.Popen, analyze=analyze_file, loopback_factory=LoopbackSource):
         super().__init__(daemon=True)
         self.settings = dict(record_settings)
         self.crop = crop
@@ -723,6 +724,10 @@ class CalibrationThread(threading.Thread):
         self.on_finish, self.on_error = on_finish, on_error
         self._flash_delays = flash_delays or (lambda: [])
         self._player_factory, self._popen, self._analyze = player_factory, popen, analyze
+        # Systemton kalibrieren: settings["system_audio"] = True, kein Mikrofon.
+        # Der angewendete Versatz wirkt dann auf den Systemton.
+        self._loopback_factory = loopback_factory
+        self._loopback = None
         self._cancelled = threading.Event()
         self._lock = threading.Lock()
         self._process = None
@@ -758,12 +763,20 @@ class CalibrationThread(threading.Thread):
 
     def _one_run(self, index: int, path: str, applied_ms: int) -> dict:
         s = self.settings
+        system = bool(s.get("system_audio"))
+        system_args = None
+        if system:
+            self._loopback = self._loopback_factory()
+            system_args = self._loopback.start()
         cmd = build_record_command(
             path, fps=str(s.get("fps", "30")), encoder=s.get("encoder", "libx264"),
             preset=s.get("preset", "ultrafast"), mode_region=bool(s.get("mode_region")),
             region=s.get("region"), audio_device=s.get("audio_device"),
             gain=float(s.get("gain", 1.0)), denoise=bool(s.get("denoise", False)),
-            screen_size=s.get("screen_size"), audio_offset_ms=applied_ms,
+            screen_size=s.get("screen_size"),
+            audio_offset_ms=0 if system else applied_ms,
+            system_audio_args=system_args, system_gain=float(s.get("system_gain", 1.0)),
+            system_offset_ms=applied_ms if system else 0,
         )
         with self._lock:
             if self._cancelled.is_set():
@@ -805,6 +818,7 @@ class CalibrationThread(threading.Thread):
         self._sleep(CALIB_TAIL_S)
         stop_ffmpeg(process)
         reader.join(timeout=2)
+        self._stop_loopback()
         with self._lock:
             self._process = None
         if self._cancelled.is_set():
@@ -818,6 +832,14 @@ class CalibrationThread(threading.Thread):
         if result.get("ok"):
             result["lateness_ms"] = int(result["lateness_ms"]) + delay
         return result
+
+    def _stop_loopback(self):
+        lb, self._loopback = self._loopback, None
+        if lb is not None:
+            try:
+                lb.stop()
+            except Exception:
+                pass
 
     def run(self):
         paths: list[str] = []
@@ -851,6 +873,7 @@ class CalibrationThread(threading.Thread):
                     pass
                 self._emit(self.on_error, f"Kalibrierung fehlgeschlagen: {exc}")
         finally:
+            self._stop_loopback()
             with self._lock:
                 player, process = self._player, self._process
             if player is not None:
@@ -885,7 +908,8 @@ class CalibrationThread(threading.Thread):
         try:
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write(format_calibration_log(
-                    str(self.settings.get("audio_device")), self.settings, self.crop,
+                    ("Systemton (digital)" if self.settings.get("system_audio")
+                     else str(self.settings.get("audio_device"))), self.settings, self.crop,
                     runs, summary, self.player_info, kept))
             return log_path
         except OSError:
