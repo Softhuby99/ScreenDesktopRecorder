@@ -71,7 +71,9 @@ from diagnosis import (
     SILENT_AUDIO_MAX_DB, DiagnosisThread, fps_log_line, parse_achieved_fps,
     silent_audio_hint,
 )
-from ffmpeg_utils import check_encoder_available, check_qsv_available, get_ffmpeg_path
+from ffmpeg_utils import (
+    check_encoder_available, check_qsv_available, ffmpeg_version, get_ffmpeg_path,
+)
 from gui_logic import (
     CLOSE_CANCEL, CLOSE_SAVE, SOURCE_SYSTEM, close_choice, log_stderr, post_allowed,
     recording_running, recording_source_kind, remove_partial_output,
@@ -2223,6 +2225,7 @@ class MainWindow(ctk.CTk):
                 f.write(f"Aufnahmedauer:  {elapsed_seconds:.1f}s\n")
                 f.write(f"Datei:          {os.path.basename(video_path)} ({size_info})\n")
                 f.write(f"Aufnahmeverfahren: {self._capture_method_from(command)}\n")
+                f.write(f"FFmpeg:         {ffmpeg_version()}\n")
                 inputs = audio_inputs_from_command(command)
                 f.write(f"Mikrofon/Tonquelle: {' + '.join(inputs) if inputs else 'kein Ton'}\n")
                 output = getattr(self, "_rec_output_device", None)

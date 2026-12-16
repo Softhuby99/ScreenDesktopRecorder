@@ -20,6 +20,8 @@ import socket
 import threading
 import time
 
+from ffmpeg_utils import input_queue_args
+
 TARGET_BUFFER_S = 0.05      # so viel Puffer, bevor echte Daten ausgegeben werden
 MAX_BUFFER_S = 0.25         # mehr Gepuffertes wird verworfen (Taktdrift, Stau)
 TICK_S = 0.01               # Schreibtakt
@@ -197,7 +199,7 @@ class LoopbackSource:
     def ffmpeg_input_args(self, port: int) -> list:
         return [
             "-f", "s16le", "-ar", str(self.info["rate"]), "-ac", str(self.info["channels"]),
-            "-thread_queue_size", "1024",
+            *input_queue_args(1024),
             # Nicht vorab "proben": das Format ist vollständig angegeben. Sonst
             # liest FFmpeg beim Öffnen sekundenlang im Echtzeit-Takt Daten,
             # bevor die übrigen Eingänge starten -> Systemton zu früh.

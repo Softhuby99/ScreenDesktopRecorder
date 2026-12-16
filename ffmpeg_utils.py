@@ -18,6 +18,7 @@ Ein verbleibender Geräte-/Startversatz kann manuell kalibriert werden.
 
 import os
 import shutil
+import subprocess
 import sys
 
 from config import (
@@ -34,6 +35,7 @@ from platform_utils import (
     IS_LINUX,
     IS_WINDOWS,
     get_screen_size,
+    get_subprocess_flags,
     get_x11_display,
 )
 
@@ -112,6 +114,60 @@ def get_ffmpeg_path() -> str:
         "  sudo dnf install ffmpeg        (Fedora)\n"
         "  sudo pacman -S ffmpeg          (Arch)"
     )
+
+
+# ----------------------------------------------------------------------------
+# FFmpeg-Fähigkeiten (einmal ermittelt, dann zwischengespeichert)
+# ----------------------------------------------------------------------------
+_INPUT_QUEUE_SUPPORTED: bool | None = None
+_FFMPEG_VERSION: str | None = None
+
+
+def supports_input_thread_queue() -> bool:
+    """
+    Nimmt dieses FFmpeg -thread_queue_size als EINGANGS-Option an?
+
+    Ab FFmpeg 9.1 ist die Option nur noch für Ausgaben erlaubt ("remove stale
+    -thread_queue_size input option"); als Eingangsoption bricht der Aufruf
+    dann mit "cannot be applied to input url" ab. Laut FFmpeg war sie seit
+    der Umstellung auf durchgehend mehrere Threads am Eingang ohnehin
+    wirkungslos. Ältere Versionen (z. B. 6.x unter Linux) nutzen sie noch.
+    Ergebnis wird zwischengespeichert. Lässt sich nichts prüfen (FFmpeg
+    fehlt o. Ä.), gilt das bisherige Verhalten (True).
+    """
+    global _INPUT_QUEUE_SUPPORTED
+    if _INPUT_QUEUE_SUPPORTED is None:
+        try:
+            proc = subprocess.run(
+                [get_ffmpeg_path(), "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-thread_queue_size", "8", "-i", "anullsrc",
+                 "-t", "0.01", "-f", "null", "-"],
+                capture_output=True, timeout=15, **get_subprocess_flags(),
+            )
+            text = (proc.stderr or b"").decode("utf-8", errors="ignore")
+            _INPUT_QUEUE_SUPPORTED = "cannot be applied to input" not in text
+        except Exception:
+            _INPUT_QUEUE_SUPPORTED = True
+    return _INPUT_QUEUE_SUPPORTED
+
+
+def input_queue_args(size: int) -> list:
+    """['-thread_queue_size', size] für Eingänge - nur, wenn FFmpeg es kann."""
+    return ["-thread_queue_size", str(size)] if supports_input_thread_queue() else []
+
+
+def ffmpeg_version() -> str:
+    """Erste Zeile von `ffmpeg -version` (fürs Aufnahme-Log), zwischengespeichert."""
+    global _FFMPEG_VERSION
+    if _FFMPEG_VERSION is None:
+        try:
+            proc = subprocess.run([get_ffmpeg_path(), "-hide_banner", "-version"],
+                                  capture_output=True, timeout=10, **get_subprocess_flags())
+            line = (proc.stdout or b"").decode("utf-8", errors="ignore").splitlines()[0]
+            _FFMPEG_VERSION = line.replace("ffmpeg version ", "").split(" Copyright")[0].strip()
+        except Exception:
+            _FFMPEG_VERSION = "unbekannt"
+    return _FFMPEG_VERSION
 
 
 def check_encoder_available(encoder: str) -> bool:
@@ -318,7 +374,7 @@ def build_video_input_args(
             "-f", "gdigrab",
             "-framerate", str(fps),
             "-draw_mouse", "1",
-            "-thread_queue_size", "512",
+            *input_queue_args(512),
         ]
         if mode_region and region:
             x, y, w, h = _sanitize_region(region)
@@ -338,7 +394,7 @@ def build_video_input_args(
         "-f", "x11grab",
         "-framerate", str(fps),
         "-draw_mouse", "1",
-        "-thread_queue_size", "512",
+        *input_queue_args(512),
         # Vermeidet den 'Xlib: extension XFIXES missing'-Overhead
         "-probesize", "32M",
     ]
@@ -409,7 +465,7 @@ def build_audio_input_args(
             *common,
             *sync_args,
             "-f", "dshow",
-            "-thread_queue_size", "1024",
+            *input_queue_args(1024),
             # -audio_buffer_size: VERSUCH gegen die Tonverspaetung (Stufe 2).
             #
             # Fruehere Messung: Der Wert war NICHT die Ursache des Ruckelns
@@ -439,7 +495,7 @@ def build_audio_input_args(
     return [
         *common,
         "-f", "pulse",
-        "-thread_queue_size", "1024",
+        *input_queue_args(1024),
         "-fragment_size", "1024",
         "-i", audio_device,
     ]

@@ -35,10 +35,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: FFmpeg (Windows-Build) herunterladen
+      # FFmpeg-Version FEST gepinnt (nicht "release-essentials" = immer neueste):
+      # FFmpeg 9.1 (20.11.2026) hat zwei Probleme fuer ScreenRecPro:
+      #  1. -thread_queue_size ist keine Eingangsoption mehr (Aufnahme-Abbruch)
+      #  2. der AAC-Encoder (aac, 192k, mono) haengt sich bei Stille->Ton-
+      #     Uebergaengen in einer Endlosschleife auf (reproduziert 16.12.2026).
+      # 9.0.2 lief in allen bisherigen Tests. Update nur nach eigenem Test!
+      - name: FFmpeg (Windows-Build, gepinnt 9.0.2) herunterladen
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
+          $url = "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip"
+          Invoke-WebRequest -Uri $url -OutFile "ffmpeg.zip"
+          $hash = (Get-FileHash "ffmpeg.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba") { throw "FFmpeg-Pruefsumme stimmt nicht: $hash" }
           Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_extracted"
           $ffmpegExe = Get-ChildItem -Path "ffmpeg_extracted" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           New-Item -ItemType Directory -Force -Path "bin" | Out-Null

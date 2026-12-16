@@ -245,5 +245,46 @@ class EndToEndTest(unittest.TestCase):
         self.assertAlmostEqual(onsets[0], 1.0, delta=0.35)
 
 
+class InputQueueOptionTest(unittest.TestCase):
+    """FFmpeg 9.1 kennt -thread_queue_size nur noch für Ausgaben."""
+
+    def tearDown(self):
+        import ffmpeg_utils
+        ffmpeg_utils._INPUT_QUEUE_SUPPORTED = None
+
+    def _cmd(self, supported):
+        import ffmpeg_utils
+        ffmpeg_utils._INPUT_QUEUE_SUPPORTED = supported
+        with mock.patch("ffmpeg_utils.get_ffmpeg_path", return_value="ffmpeg"), \
+             mock.patch("ffmpeg_utils._should_use_ddagrab", return_value=False):
+            src = lb.LoopbackSource(backend=FakeBackend())
+            src.info = {"rate": 48000, "channels": 2}
+            sys_args = src.ffmpeg_input_args(5000)
+            return build_record_command("o.mp4", "30", "libx264", "ultrafast", audio_device="Mic",
+                                        screen_size=(640, 360), system_audio_args=sys_args)
+
+    def test_omitted_for_new_ffmpeg(self):
+        cmd = self._cmd(False)
+        # Nur die Ausgabe darf sie noch haben - wir setzen sie dort nicht.
+        self.assertNotIn("-thread_queue_size", cmd)
+
+    def test_kept_for_old_ffmpeg(self):
+        cmd = self._cmd(True)
+        self.assertGreaterEqual(cmd.count("-thread_queue_size"), 2)
+
+    def test_probe_detects_rejection(self):
+        import ffmpeg_utils
+        ffmpeg_utils._INPUT_QUEUE_SUPPORTED = None
+        err = (b"Option thread_queue_size (set the maximum number of queued packets per stream "
+               b"on the muxer) cannot be applied to input url anullsrc -- you are trying to "
+               b"apply an input option to an output file or vice versa.")
+        with mock.patch("ffmpeg_utils.subprocess.run",
+                        return_value=mock.Mock(stderr=err, returncode=1)):
+            self.assertFalse(ffmpeg_utils.supports_input_thread_queue())
+        ffmpeg_utils._INPUT_QUEUE_SUPPORTED = None
+        with mock.patch("ffmpeg_utils.subprocess.run", side_effect=FileNotFoundError):
+            self.assertTrue(ffmpeg_utils.supports_input_thread_queue())
+
+
 if __name__ == "__main__":
     unittest.main()
