@@ -315,3 +315,43 @@ class InputQueueOptionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PulseMonitorTest(unittest.TestCase):
+    """Linux: Systemton über die PulseAudio/PipeWire-Monitor-Quelle."""
+
+    def test_default_sink_monitor(self):
+        class R:
+            stdout = "alsa_output.pci-0000_00_1f.3.analog-stereo\n"
+        src, name = lb.default_monitor_source(run=lambda *a, **k: R())
+        self.assertEqual(src, "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor")
+        self.assertEqual(name, "alsa_output.pci-0000_00_1f.3.analog-stereo")
+
+    def test_fallback_placeholder(self):
+        def boom(*a, **k):
+            raise FileNotFoundError("pactl")
+        self.assertEqual(lb.default_monitor_source(run=boom)[0], "@DEFAULT_MONITOR@")
+
+    def test_source_args_and_summary(self):
+        s = lb.PulseMonitorSource(resolve=lambda: ("x.monitor", "x"))
+        with mock.patch.object(lb, "input_queue_args", lambda n: []):
+            self.assertEqual(s.start(), ["-f", "pulse", "-i", "x.monitor"])
+        s.pause(); s.resume(); s.stop()
+        self.assertIn("x.monitor", s.summary())
+
+    def test_factory_per_platform(self):
+        with mock.patch.object(lb.sys, "platform", "linux"):
+            self.assertIsInstance(lb.default_system_source_factory(), lb.PulseMonitorSource)
+        with mock.patch.object(lb.sys, "platform", "win32"):
+            self.assertIsInstance(lb.default_system_source_factory(), lb.LoopbackSource)
+
+    def test_mixed_command_linux(self):
+        from ffmpeg_utils import build_record_command
+        with mock.patch.object(lb, "input_queue_args", lambda n: []):
+            sys_args = lb.PulseMonitorSource(resolve=lambda: ("x.monitor", "x")).start()
+        cmd = build_record_command(output_path="/tmp/a.m4a", fps="30", encoder="libx264",
+                                   preset="ultrafast", mode_region=False, region=None,
+                                   audio_device=None, audio_only=True,
+                                   system_audio_args=sys_args)
+        self.assertIn("x.monitor", cmd)
+        self.assertIn("[aout]", cmd)

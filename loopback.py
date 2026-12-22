@@ -16,7 +16,10 @@ Warum so (siehe plan-systemton.md):
     Nullen - sonst würde die Tonspur in Stillephasen schrumpfen.
 """
 
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -96,6 +99,77 @@ class PyAudioWPatchBackend:
                 pa.terminate()
             except Exception:
                 pass
+
+
+# ---------------------------------------------------------------------------
+# Linux: PulseAudio/PipeWire-"Monitor" direkt von FFmpeg lesen lassen
+# ---------------------------------------------------------------------------
+DEFAULT_MONITOR = "@DEFAULT_MONITOR@"
+
+
+def default_monitor_source(run=subprocess.run) -> tuple[str, str]:
+    """
+    Monitor-Quelle des Standard-Wiedergabegeräts ermitteln.
+    :return: (FFmpeg-Quellname, Anzeigename)
+    Ohne pactl (oder bei Fehler) den von PulseAudio und pipewire-pulse
+    verstandenen Platzhalter @DEFAULT_MONITOR@.
+    """
+    if shutil.which("pactl") is None and run is subprocess.run:
+        return DEFAULT_MONITOR, "Standard-Wiedergabegerät"
+    try:
+        out = run(["pactl", "get-default-sink"], capture_output=True, text=True,
+                  timeout=3).stdout.strip()
+    except Exception:
+        out = ""
+    if not out:
+        return DEFAULT_MONITOR, "Standard-Wiedergabegerät"
+    return f"{out}.monitor", out
+
+
+class PulseMonitorSource:
+    """
+    Systemton unter Linux: Jedes Wiedergabegerät hat in PulseAudio/PipeWire
+    eine "Monitor"-Quelle mit genau dem Ton, der gerade abgespielt wird.
+    FFmpeg liest sie direkt (-f pulse) - ohne Hilfs-Thread und TCP-Brücke.
+    Gleiche Schnittstelle wie LoopbackSource (start/pause/resume/stop/summary).
+    Pause: FFmpeg wird angehalten (SIGSTOP), wie beim Mikrofon.
+    """
+
+    def __init__(self, resolve=default_monitor_source):
+        self._resolve = resolve
+        self.info: dict = {}
+        self.error = ""
+        self.disconnect_reason = ""
+
+    def start(self) -> list:
+        source, name = self._resolve()
+        self.info = {"name": name, "source": source}
+        return self.ffmpeg_input_args(source)
+
+    @staticmethod
+    def ffmpeg_input_args(source: str) -> list:
+        return ["-f", "pulse", *input_queue_args(1024), "-i", source]
+
+    def pause(self):
+        pass
+
+    def resume(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def summary(self) -> str:
+        if not self.info:
+            return "nicht verfügbar"
+        return f"{self.info.get('name') or '?'} (PulseAudio-Monitor: {self.info['source']})"
+
+
+def default_system_source_factory():
+    """Passende Systemton-Quelle für dieses Betriebssystem."""
+    if sys.platform.startswith("win"):
+        return LoopbackSource()
+    return PulseMonitorSource()
 
 
 # ---------------------------------------------------------------------------

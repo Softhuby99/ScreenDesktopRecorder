@@ -138,6 +138,14 @@ misst dessen Versatz. Mit Lautsprechern hoert das Mikrofon den Systemton
 zusaetzlich (Echo) - dann Kopfhoerer nutzen. Der Sync-Marker wird bei aktivem
 Systemton uebersprungen. Details: `plan-systemton.md`.
 
+**Systemton unter Linux:** Derselbe Haken funktioniert auch unter Linux. Hier
+liest FFmpeg die PulseAudio/PipeWire-"Monitor"-Quelle des Standard-
+Wiedergabegeraets direkt (`-f pulse -i <sink>.monitor`, ermittelt per
+`pactl get-default-sink`, sonst `@DEFAULT_MONITOR@`) und mischt sie mit dem
+Mikrofon. Die Kalibrierung gibt es nur unter Windows. Nicht zusaetzlich eine
+"Monitor"-Quelle als Tonquelle waehlen - sonst kaeme der Ton doppelt (die App
+warnt davor).
+
 **Synchronitaet pruefen:** Aufnahmen mit VLC oder auf einem anderen Geraet
 ansehen. Der Windows-Standard-Player gab auf einem Testnotebook den Ton ca.
 250 ms verspaetet aus und taeuschte so einen Fehler vor. Objektive Messung:

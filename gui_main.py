@@ -628,7 +628,7 @@ class MainWindow(ctk.CTk):
         self.system_note_label.pack(side="left", padx=(10, 0))
         ctk.CTkLabel(
             sys_card,
-            text="Nimmt den Ton des Windows-Standard-Wiedergabegeräts digital auf – ohne "
+            text="Nimmt den Ton des Standard-Wiedergabegeräts digital auf – ohne "
                  "Lautsprecher und Mikrofon, also ohne Blechklang und Lüfter. Wird mit "
                  "dem Mikrofon gemischt, wenn eines gewählt ist. Mit Lautsprechern hört "
                  "das Mikrofon den Systemton zusätzlich (Echo) – dann Kopfhörer nutzen "
@@ -637,10 +637,10 @@ class MainWindow(ctk.CTk):
             anchor="w", wraplength=410, justify="left",
         ).pack(fill="x", padx=14, pady=(6, 14))
         if not IS_WINDOWS:
-            self.system_audio_chk.configure(state="disabled")
+            # Linux: Systemton über die PulseAudio/PipeWire-Monitor-Quelle
+            # (loopback.PulseMonitorSource). Kalibrierung gibt es nur unter Windows.
             self.system_calib_btn.configure(state="disabled")
-            self.system_note_label.configure(
-                text="nur unter Windows – unter Linux „Monitor“-Quelle wählen")
+            self.system_note_label.configure(text="Kalibrierung nur unter Windows")
         else:
             self._show_system_note()
 
@@ -780,7 +780,7 @@ class MainWindow(ctk.CTk):
             self._on_gain_change(gain)
         except (TypeError, ValueError):
             pass
-        if isinstance(s.get("system_audio"), bool) and IS_WINDOWS:
+        if isinstance(s.get("system_audio"), bool):
             self.system_audio_var.set(s["system_audio"])
         try:
             sg = float(s.get("system_gain", SYSTEM_GAIN_DEFAULT))
@@ -1578,7 +1578,7 @@ class MainWindow(ctk.CTk):
 
     # ---- Systemton --------------------------------------------------
     def _system_audio_enabled(self) -> bool:
-        return IS_WINDOWS and bool(self.system_audio_var.get())
+        return bool(self.system_audio_var.get())
 
     def _on_system_audio_toggle(self):
         self._save_settings()
@@ -1864,6 +1864,16 @@ class MainWindow(ctk.CTk):
 
         audio_label = self.audio_var.get()
         audio_device = self.audio_map.get(audio_label) if audio_label != NO_AUDIO_LABEL else None
+
+        if self._system_audio_enabled() and audio_device and looks_like_system_audio(audio_label):
+            messagebox.showwarning(
+                "Systemton doppelt",
+                "Als Tonquelle ist bereits ein Systemton-Eingang (Monitor/Stereomix) "
+                "gewählt und zusätzlich „Systemton mit aufnehmen“ aktiv – der Ton "
+                "käme doppelt (mit Hall) ins Video.\n\nBitte als Tonquelle ein "
+                "Mikrofon oder „Kein Audio“ wählen.",
+            )
+            return
 
         if audio_only:
             mode_region = False

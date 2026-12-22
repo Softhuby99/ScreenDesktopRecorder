@@ -30,6 +30,7 @@ import psutil
 
 from ffmpeg_utils import build_record_command, get_ffmpeg_path
 from loopback import LoopbackSource, LoopbackUnavailable
+from loopback import default_system_source_factory
 from recording_validation import validate_recording
 from platform_utils import get_subprocess_flags
 
@@ -99,7 +100,8 @@ class RecorderThread(threading.Thread):
         # Systemton (WASAPI-Loopback, siehe loopback.py) - nur wenn gewählt
         self._loopback: LoopbackSource | None = None
         self.loopback_summary: str = ""
-        self._loopback_factory = LoopbackSource       # in Tests austauschbar
+        # Windows: WASAPI-Loopback, Linux: PulseAudio-Monitor (in Tests austauschbar)
+        self._loopback_factory = default_system_source_factory
 
     # ==================================================================
     # ÖFFENTLICHE API (wird vom GUI-Thread aufgerufen)
