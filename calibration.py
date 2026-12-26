@@ -376,12 +376,13 @@ def read_video_info(path: str, crop=None, max_seconds: float | None = None,
 
 
 def read_audio_onsets(path: str, max_seconds: float | None = None,
-                      run=subprocess.run, timeout: float = 120.0) -> list[float]:
-    """Anfänge der 1-kHz-Pieptöne in der Tonspur (Zeit wie im Player)."""
+                      run=subprocess.run, timeout: float = 120.0,
+                      stream: int = 0) -> list[float]:
+    """Anfänge der 1-kHz-Pieptöne in Tonspur Nr. stream (Zeit wie im Player)."""
     cmd = [get_ffmpeg_path(), "-hide_banner", "-v", "error"]
     if max_seconds:
         cmd += ["-t", f"{max_seconds:.3f}"]
-    cmd += ["-i", path, "-map", "0:a:0",
+    cmd += ["-i", path, "-map", f"0:a:{int(stream)}",
             "-af", (f"bandpass=f={int(CALIB_FREQ_HZ)}:width_type=h:width=200,"
                     f"aresample={ANALYSIS_RATE}:async=1:first_pts=0"),
             "-ac", "1", "-f", "s16le", "-"]

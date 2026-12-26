@@ -128,6 +128,7 @@ class MainWindow(ctk.CTk):
         self._marker_thread: MarkerThread | None = None
         self._syncfix_thread: SyncFixThread | None = None
         self._marker_plan: dict | None = None
+        self._separate_tracks = False
         self._marker_end_s: float | None = None
         self._marker_info: dict | None = None
         self._marker_skip_reason: str | None = None
@@ -1582,9 +1583,10 @@ class MainWindow(ctk.CTk):
 
     def _on_system_audio_toggle(self):
         self._save_settings()
-        if self._system_audio_enabled() and self.sync_marker_var.get():
-            self._set_status("Hinweis: Bei aktivem Systemton wird der Sync-Marker "
-                             "übersprungen.", COLOR_WARNING)
+        if self._system_audio_enabled() and IS_WINDOWS:
+            self._set_status("Systemton: Am Anfang jeder Aufnahme kommen 3 kurze Pieptöne "
+                             "zum Abgleich von Bild und Ton - sie werden danach abgeschnitten.",
+                             COLOR_TEXT_MUTED)
 
     def _show_system_note(self):
         entry = stored_offset(self._audio_offsets, SYSTEM_OFFSET_KEY)
@@ -1772,13 +1774,21 @@ class MainWindow(ctk.CTk):
     def _plan_marker(self, audio_device, audio_label: str, audio_only: bool,
                      mode_region: bool, region) -> dict | None:
         """Marker für diese Aufnahme planen - None, wenn er nicht dran ist."""
-        if not IS_WINDOWS or audio_only or not audio_device:
-            return None
-        if not self._sync_markers.get(audio_device) or looks_like_system_audio(audio_label):
+        if not IS_WINDOWS or audio_only:
             return None
         if self._system_audio_enabled():
-            # Der Piepton käme doppelt an (digital und über das Mikrofon).
-            self._marker_skip_reason = "Systemton aktiv (Piepton käme doppelt an)"
+            # Systemton: Der Marker läuft IMMER - der Versatz des digital
+            # mitgeschnittenen Tons schwankt auf langsamen Rechnern von
+            # Aufnahme zu Aufnahme (FFmpeg-Startdauer), ein fester Wert hilft
+            # dort nicht. Gemessen wird am digital aufgenommenen Piepton;
+            # mit Mikrofon getrennte Tonspuren (siehe syncfix.build_mix_fix_command).
+            plan = self._plan_flash_field(self._capture_area(mode_region, region))
+            if plan is None:
+                self._marker_skip_reason = "Bereich für das Blinkfeld zu klein"
+            return plan
+        if not audio_device:
+            return None
+        if not self._sync_markers.get(audio_device) or looks_like_system_audio(audio_label):
             return None
         plan = self._plan_flash_field(self._capture_area(mode_region, region))
         if plan is None:
@@ -1828,6 +1838,7 @@ class MainWindow(ctk.CTk):
             path, self._marker_plan["crop"], self._marker_end_s,
             draw_delay_ms=draw_delay_ms(self._flash_delays),
             on_finish=finished,
+            mix_tracks=self._separate_tracks,
         )
         self._syncfix_thread.start()
 
@@ -1898,6 +1909,10 @@ class MainWindow(ctk.CTk):
         self._marker_info = None
         self._marker_plan = self._plan_marker(audio_device, audio_label, audio_only,
                                               mode_region, region)
+        # Mikrofon + Systemton mit Marker: getrennte Tonspuren, gemischt wird
+        # nach der Messung (sonst ließe sich nur beides gemeinsam verschieben).
+        system_marker = bool(self._marker_plan and self._system_audio_enabled())
+        self._separate_tracks = bool(system_marker and audio_device)
 
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         extension = AUDIO_ONLY_EXTENSION if audio_only else "mp4"
@@ -1921,7 +1936,9 @@ class MainWindow(ctk.CTk):
             # Systemton (loopback.py)
             "system_audio": self._system_audio_enabled(),
             "system_gain": float(self.system_gain_var.get()),
-            "system_offset_ms": self._system_offset_ms(),
+            # Mit Marker wird der Systemton-Versatz je Aufnahme gemessen.
+            "system_offset_ms": 0 if system_marker else self._system_offset_ms(),
+            "system_separate": self._separate_tracks,
         }
 
         # Für _on_recording_started() (siehe dort): merken, WELCHER Modus
@@ -2086,7 +2103,9 @@ class MainWindow(ctk.CTk):
             marker_note = self._marker_log_note()
             if marker_note:
                 self._append_recording_log(log_path, marker_note)
-            if (self._marker_plan and self._marker_end_s and not self._active_audio_only):
+            if not self._active_audio_only and (
+                    getattr(self, "_separate_tracks", False)
+                    or (self._marker_plan and self._marker_end_s)):
                 def after(result, cut_s):
                     self._finish_saved(path, max(0.0, elapsed - cut_s), log_path,
                                        requested_fps, audio_offset_ms, result)

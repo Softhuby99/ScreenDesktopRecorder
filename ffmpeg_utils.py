@@ -537,12 +537,16 @@ def _build_audio_filter_args(gain: float, denoise: bool, wallclock_sync: bool = 
 
 
 def build_mix_filter(mic_index: int | None, system_index: int, gain: float,
-                     denoise: bool, system_gain: float) -> str:
+                     denoise: bool, system_gain: float, separate: bool = False) -> str:
     """
     -filter_complex für Systemton (Loopback), optional gemischt mit dem
     Mikrofon. Die Mikrofon-Kette entspricht _build_audio_filter_args;
     amix ohne Normalisierung (sonst würde jede Quelle halbiert), danach ein
     Begrenzer gegen Übersteuern der Summe. Ausgang: [aout].
+
+    separate=True (Systemton-Marker, siehe syncfix.py): NICHT mischen, sondern
+    zwei Ausgänge [mic] und [sys] - der Systemton wird nach der Aufnahme
+    einzeln verschoben und erst dann mit dem Mikrofon gemischt.
     """
     def chain(index: int, g: float, dn: bool) -> str:
         parts = ["aresample=async=1"]
@@ -555,6 +559,8 @@ def build_mix_filter(mic_index: int | None, system_index: int, gain: float,
     sys_chain = chain(system_index, system_gain, False)
     if mic_index is None:
         return f"{sys_chain},alimiter=limit=0.95[aout]"
+    if separate:
+        return f"{chain(mic_index, gain, denoise)}[mic];{sys_chain},alimiter=limit=0.95[sys]"
     return (f"{chain(mic_index, gain, denoise)}[mic];{sys_chain}[sys];"
             "[mic][sys]amix=inputs=2:duration=longest:normalize=0,"
             "alimiter=limit=0.95[aout]")
@@ -698,6 +704,7 @@ def build_record_command(
     system_audio_args: list | None = None,
     system_gain: float = 1.0,
     system_offset_ms: int = 0,
+    system_separate: bool = False,
 ) -> list:
     """
     Setzt das vollständige FFmpeg-Aufnahmekommando zusammen.
@@ -784,7 +791,15 @@ def build_record_command(
 
     has_audio = bool(audio_device) or audio_only or has_system
     # Explizite Pflichtspuren statt automatischer Streamauswahl.
-    if has_system:
+    separate = bool(has_system and system_separate and mic_index is not None and not audio_only)
+    if separate:
+        # Zwei Tonspuren: 0 = Mikrofon, 1 = Systemton (gemischt wird nach dem
+        # Stoppen, siehe syncfix.build_mix_fix_command)
+        cmd += ["-filter_complex",
+                build_mix_filter(mic_index, system_index, gain, denoise, system_gain,
+                                 separate=True),
+                "-map", "[mic]", "-map", "[sys]"]
+    elif has_system:
         cmd += ["-filter_complex",
                 build_mix_filter(mic_index, system_index, gain, denoise, system_gain),
                 "-map", "[aout]"]

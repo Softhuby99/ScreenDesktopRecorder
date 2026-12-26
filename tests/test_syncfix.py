@@ -248,3 +248,121 @@ class EndToEndTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg fehlt")
+class SystemMarkerMixTest(unittest.TestCase):
+    """
+    Mikrofon + Systemton als getrennte Spuren: Der Systemton ist um eine
+    schwankende Startdauer verspätet (Notebook 26.12.), das Mikrofon stimmt.
+    Erwartet: nur der Systemton wird verschoben, danach eine gemischte Spur.
+    """
+    crop = (108, 88, 224, 124)
+
+    def _make(self, sys_lag):
+        fd, path = tempfile.mkstemp(suffix=".mp4")
+        os.close(fd)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        gv = "gte(t,2.3)*lt(mod(t-2.3,2),0.15)*lt(t,20)"
+        gs = f"gte(t,{2.3 + sys_lag})*lt(mod(t-{2.3 + sys_lag},2),0.12)*lt(t,{20 + sys_lag})"
+        gm = "gte(t,2.3)*lt(mod(t-2.3,2),0.12)*lt(t,20)"          # Mikrofon: synchron
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=21",
+             "-f", "lavfi", "-i",
+             f"aevalsrc=exprs='0.4*sin(2*PI*2000*t)*{gm}+0.03*(random(0)-0.5)':s=48000:d=21",
+             "-f", "lavfi", "-i",
+             f"aevalsrc=exprs='0.4*sin(2*PI*1000*t)*{gs}':s=48000:d=21",
+             "-vf", ("drawbox=x=100:y=80:w=240:h=140:color=black:t=fill,"
+                     f"drawbox=x=100:y=80:w=240:h=140:color=white:t=fill:enable='{gv}'"),
+             "-map", "0:v", "-map", "1:a", "-map", "2:a",
+             "-c:v", "libx264", "-preset", "veryfast", "-g", "60",
+             "-force_key_frames", "expr:lt(t,30)*gte(t,n_forced*0.5)",
+             "-c:a", "aac", path],
+            check=True,
+        )
+        return path
+
+    def _run(self, path, marker_end):
+        res = {}
+        t = s.SyncFixThread(path, self.crop, marker_end, on_finish=res.update, mix_tracks=True)
+        t.start()
+        t.join(90)
+        return res
+
+    def test_shift_only_system_then_mix(self):
+        with mock.patch.object(s, "get_ffmpeg_path", return_value="ffmpeg"), \
+             mock.patch.object(c, "get_ffmpeg_path", return_value="ffmpeg"):
+            for lag in (0.65, 1.35):
+                path = self._make(lag)
+                res = self._run(path, 6.6)
+                self.assertTrue(res.get("fixed"), res)
+                self.assertTrue(res.get("mixed"), res)
+                self.assertEqual(res["lateness_ms"], int(round(lag * 1000)))
+                self.assertIn("Systemton", s.describe_fix(res))
+                info = s.probe_file(path)
+                self.assertTrue(info["video"] and info["audio"])
+                # nur noch EINE Tonspur
+                out = subprocess.run(["ffmpeg", "-hide_banner", "-i", path],
+                                     capture_output=True, text=True).stderr
+                self.assertEqual(out.count("Audio:"), 1, out)
+                # Systemton (1 kHz) jetzt synchron
+                check = c.analyze_file(path, self.crop, min_pairs=4)
+                self.assertTrue(check["ok"], check)
+                self.assertLessEqual(abs(check["lateness_ms"]), 25)
+                # Mikrofon (2 kHz) unverändert synchron
+                with mock.patch.object(c, "CALIB_FREQ_HZ", 2000):
+                    mic = c.analyze_file(path, self.crop, min_pairs=4)
+                self.assertTrue(mic["ok"], mic)
+                self.assertLessEqual(abs(mic["lateness_ms"]), 25)
+
+    def test_no_marker_still_mixed(self):
+        with mock.patch.object(s, "get_ffmpeg_path", return_value="ffmpeg"), \
+             mock.patch.object(c, "get_ffmpeg_path", return_value="ffmpeg"):
+            path = self._make(0.8)
+            before = s.probe_file(path)["duration"]
+            res = self._run(path, None)
+            self.assertFalse(res.get("fixed"), res)
+            self.assertTrue(res.get("mixed"), res)
+            self.assertIn("zusammengemischt", s.describe_fix(res))
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-i", path],
+                                 capture_output=True, text=True).stderr
+            self.assertEqual(out.count("Audio:"), 1, out)
+            self.assertAlmostEqual(s.probe_file(path)["duration"], before, delta=0.3)
+
+
+class CoarseLagTest(unittest.TestCase):
+    def test_large_lag_not_confused_with_next_beep(self):
+        flashes = [2.3, 4.3, 6.3]
+        self.assertAlmostEqual(s.coarse_lag(flashes, [b + 1.35 for b in flashes]), 1.35)
+        self.assertAlmostEqual(s.coarse_lag(flashes, [b + 0.55 for b in flashes]), 0.55)
+        self.assertAlmostEqual(s.coarse_lag(flashes, [b - 0.2 for b in flashes]), -0.2)
+
+    def test_missing_first_beep(self):
+        flashes = [2.3, 4.3, 6.3]
+        beeps = [4.3 + 1.35, 6.3 + 1.35]          # erster Piepton nicht erkannt
+        lag = s.coarse_lag(flashes, beeps)
+        # zwei Treffer bei 1,35 s; -0,65 s trifft ebenfalls zwei -> kleinerer Betrag
+        self.assertIn(round(lag, 2), (1.35, -0.65))
+
+
+class SeparateTracksCommandTest(unittest.TestCase):
+    def test_two_audio_outputs(self):
+        from ffmpeg_utils import build_record_command
+        cmd = build_record_command(
+            output_path="a.mp4", fps="30", encoder="libx264", preset="ultrafast",
+            audio_device="Mic", system_audio_args=["-f", "s16le", "-i", "tcp://x"],
+            system_separate=True, screen_size=(1280, 720))
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[mic]", fc)
+        self.assertIn("[sys]", fc)
+        self.assertNotIn("amix", fc)
+        maps = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-map"]
+        self.assertEqual(maps[:2], ["[mic]", "[sys]"])
+
+    def test_without_mic_stays_single(self):
+        from ffmpeg_utils import build_record_command
+        cmd = build_record_command(
+            output_path="a.mp4", fps="30", encoder="libx264", preset="ultrafast",
+            audio_device=None, system_audio_args=["-f", "s16le", "-i", "tcp://x"],
+            system_separate=True, screen_size=(1280, 720))
+        self.assertIn("[aout]", cmd)

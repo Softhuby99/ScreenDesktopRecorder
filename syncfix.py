@@ -36,7 +36,7 @@ import threading
 
 from calibration import (
     BeepPlayer, CALIB_BEEP_S, SIGNAL_PAD_S, evaluate, flash_onsets, play_signal,
-    player_report, read_audio_onsets, read_video_info,
+    player_report, read_audio_onsets, read_video_info, round10,
 )
 from ffmpeg_utils import get_ffmpeg_path
 from platform_utils import get_subprocess_flags
@@ -95,6 +95,31 @@ def pick_marker_flashes(onsets: list[float], count: int = MARKER_BEEPS,
     return best
 
 
+MARKER_MAX_LAG_S = 3.0          # so spät darf der Ton höchstens sein (langsame Rechner)
+MARKER_MATCH_TOL_S = 0.08
+
+
+def coarse_lag(flashes: list[float], beeps: list[float],
+               max_lag: float = MARKER_MAX_LAG_S, tol: float = MARKER_MATCH_TOL_S) -> float:
+    """
+    Grobe Verspätung des Tons gegenüber dem Bild, auch wenn sie größer als der
+    halbe Abstand zweier Pieptöne ist (Systemton auf langsamen Rechnern:
+    0,65 bis 1,35 s bei 2 s Abstand - "nächster Piepton" wäre dort der falsche).
+    Gewählt wird die Verschiebung, bei der die meisten Blitze einen Piepton
+    treffen; bei Gleichstand die betragsmäßig kleinste.
+    """
+    best, best_score = 0.0, 0
+    for f0 in flashes:
+        for b in beeps:
+            lag = b - f0
+            if not -0.5 <= lag <= max_lag:
+                continue
+            score = sum(1 for f in flashes if any(abs(x - f - lag) <= tol for x in beeps))
+            if score > best_score or (score == best_score and abs(lag) < abs(best)):
+                best, best_score = lag, score
+    return best
+
+
 def build_fix_command(src: str, dst: str, cut_s: float, lateness_ms: int) -> list:
     """
     Bild ab cut_s (Schlüsselbild, Stream-Kopie), Ton ab cut_s + Verspätung
@@ -114,7 +139,33 @@ def build_fix_command(src: str, dst: str, cut_s: float, lateness_ms: int) -> lis
     ]
 
 
-def analyze_marker(path: str, crop, marker_end_s: float, run=subprocess.run) -> dict:
+def build_mix_fix_command(src: str, dst: str, cut_s: float, system_lateness_ms: int,
+                          video: bool = True) -> list:
+    """
+    Datei mit getrennten Tonspuren (0 = Mikrofon, 1 = Systemton) fertigstellen:
+    Bild ab cut_s (Stream-Kopie), Mikrofon ab cut_s (hat seinen eigenen,
+    kalibrierten Versatz schon), Systemton ab cut_s + gemessene Verspätung;
+    beide gemischt wie bei der Aufnahme (amix ohne Normalisierung + Begrenzer).
+    cut_s=0, system_lateness_ms=0: nur zusammenmischen (Marker nicht messbar).
+    """
+    start = cut_s + SEEK_EPS_S
+    sys_start = max(0.0, cut_s + system_lateness_ms / 1000.0)
+    cmd = [get_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
+           "-ss", f"{start:.6f}", "-i", src,
+           "-ss", f"{sys_start:.6f}", "-i", src,
+           "-filter_complex",
+           "[0:a:0]aresample=async=1:first_pts=0[m];[1:a:1]aresample=async=1:first_pts=0[s];"
+           "[m][s]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"]
+    if video:
+        cmd += ["-map", "0:v:0", "-c:v", "copy"]
+    cmd += ["-map", "[aout]",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", dst]
+    return cmd
+
+
+def analyze_marker(path: str, crop, marker_end_s: float, run=subprocess.run,
+                   audio_stream: int = 0) -> dict:
     """
     Wertet den Marker am Anfang der Datei aus.
     Rückgabe wie calibration.evaluate, zusätzlich "cut_s" (oder None).
@@ -123,8 +174,16 @@ def analyze_marker(path: str, crop, marker_end_s: float, run=subprocess.run) -> 
     frames, keys = read_video_info(path, crop, max_seconds=window, run=run)
     in_range = [t for t in flash_onsets(frames) if t <= marker_end_s + CLOCK_LEAD_S]
     flashes = pick_marker_flashes(in_range)
-    beeps = read_audio_onsets(path, max_seconds=window, run=run)
-    res = evaluate(flashes, beeps, min_pairs=MARKER_MIN_PAIRS, expected=MARKER_BEEPS)
+    beeps = read_audio_onsets(path, max_seconds=window, run=run, stream=audio_stream)
+    # Erst grob ausrichten (große Verspätungen), dann wie gewohnt fein messen.
+    lag = coarse_lag(flashes, beeps) if flashes and beeps else 0.0
+    res = evaluate(flashes, [b - lag for b in beeps], min_pairs=MARKER_MIN_PAIRS,
+                   expected=MARKER_BEEPS)
+    res["beep_times"] = [round(b, 3) for b in beeps]
+    if res.get("lateness_ms") is not None:
+        res["lateness_ms"] = int(round(res["lateness_ms"] + lag * 1000))
+    if res.get("correction_ms") is not None:
+        res["correction_ms"] = -round10(res["lateness_ms"])
     res["cut_s"] = choose_cut(keys, earliest_cut(marker_end_s, flashes[-1] if flashes else None))
     if res["ok"] and res["cut_s"] is None:
         res["ok"] = False
@@ -161,10 +220,19 @@ def check_fixed_file(original: dict, fixed: dict, cut_s: float,
 
 def describe_fix(result: dict) -> str:
     """Zeile für das Aufnahme-Log."""
+    mixed = result.get("mix_tracks")
+    if mixed and not result.get("fixed"):
+        if result.get("mixed"):
+            return (f"Sync-Marker:    nicht korrigiert – {result.get('reason') or 'unbekannter Grund'}"
+                    " – Mikrofon und Systemton ohne Korrektur zusammengemischt")
+        return (f"Sync-Marker:    nicht korrigiert – {result.get('reason') or 'unbekannter Grund'}"
+                " – ACHTUNG: Datei hat noch zwei getrennte Tonspuren (Mikrofon / Systemton)")
     if result.get("fixed"):
         late = result["lateness_ms"]
         what = (f"Ton {late} ms zu spät" if late > 0 else
                 f"Ton {-late} ms zu früh" if late < 0 else "Ton bereits synchron")
+        if mixed:
+            what = what.replace("Ton", "Systemton", 1)
         return (f"Sync-Marker:    {what} gemessen -> korrigiert "
                 f"(Streuung {result.get('spread_ms')} ms, {result.get('pairs')} Paare, "
                 f"darin {int(result.get('draw_delay_ms', 0)):+d} ms für verspätet "
@@ -244,9 +312,12 @@ class SyncFixThread(threading.Thread):
 
     def __init__(self, path: str, crop, marker_end_s: float, on_finish=None,
                  draw_delay_ms: int = 0, analyze=analyze_marker,
-                 popen=subprocess.Popen, probe=probe_file):
+                 popen=subprocess.Popen, probe=probe_file, mix_tracks: bool = False):
         super().__init__(daemon=True)
         self.path, self.crop, self.marker_end_s = path, crop, marker_end_s
+        # Getrennte Tonspuren (Mikrofon + Systemton): am Systemton messen,
+        # nur ihn verschieben, dann mischen - im Fehlerfall trotzdem mischen.
+        self.mix_tracks = mix_tracks
         self.on_finish = on_finish
         # Um so viel wurde das Blinken zu spät gezeichnet (siehe
         # calibration.draw_delay_ms) - wird in die Messung eingerechnet.
@@ -274,20 +345,40 @@ class SyncFixThread(threading.Thread):
         root, ext = os.path.splitext(self.path)
         return f"{root}.sync-tmp{ext or '.mp4'}"
 
+    def _measure(self) -> dict:
+        if self.marker_end_s is None:
+            return {"ok": False, "reason": "Marker nicht vollständig abgespielt"}
+        if self.mix_tracks:
+            return dict(self._analyze(self.path, self.crop, self.marker_end_s, audio_stream=1))
+        return dict(self._analyze(self.path, self.crop, self.marker_end_s))
+
     def run(self):
-        result = {"ok": False, "fixed": False, "reason": ""}
+        result = {"ok": False, "fixed": False, "reason": "", "mix_tracks": self.mix_tracks}
         tmp = self._tmp_path()
         try:
-            result = dict(self._analyze(self.path, self.crop, self.marker_end_s))
+            try:
+                result.update(self._measure())
+            except Exception as exc:
+                if not self.mix_tracks:
+                    raise
+                result.update({"ok": False, "reason": f"Messung fehlgeschlagen: {exc}"})
             result["fixed"] = False
+            result["mix_tracks"] = self.mix_tracks
             result["draw_delay_ms"] = self.draw_delay_ms
             if self._cancelled.is_set():
                 result["reason"] = "abgebrochen"
                 return
-            if not result.get("ok"):
+            if result.get("ok"):
+                result["lateness_ms"] = int(result["lateness_ms"]) + self.draw_delay_ms
+            if self.mix_tracks:
+                cut, late = ((result["cut_s"], result["lateness_ms"]) if result.get("ok")
+                             else (0.0, 0))
+                cmd = build_mix_fix_command(self.path, tmp, cut, late)
+            elif not result.get("ok"):
                 return
-            result["lateness_ms"] = int(result["lateness_ms"]) + self.draw_delay_ms
-            cmd = build_fix_command(self.path, tmp, result["cut_s"], result["lateness_ms"])
+            else:
+                cut = result["cut_s"]
+                cmd = build_fix_command(self.path, tmp, result["cut_s"], result["lateness_ms"])
             with self._lock:
                 if self._cancelled.is_set():
                     result["reason"] = "abgebrochen"
@@ -305,7 +396,7 @@ class SyncFixThread(threading.Thread):
                 text = (err or b"").decode("utf-8", errors="ignore").strip().splitlines()
                 result["reason"] = "Neuschreiben fehlgeschlagen: " + (text[-1] if text else "?")
                 return
-            problem = check_fixed_file(self._probe(self.path), self._probe(tmp), result["cut_s"])
+            problem = check_fixed_file(self._probe(self.path), self._probe(tmp), cut)
             if problem:
                 result["reason"] = "Prüfung fehlgeschlagen: " + problem
                 return
@@ -313,7 +404,9 @@ class SyncFixThread(threading.Thread):
                 result["reason"] = "abgebrochen"
                 return
             os.replace(tmp, self.path)
-            result["fixed"] = True
+            if self.mix_tracks:
+                result["mixed"] = True
+            result["fixed"] = bool(result.get("ok"))
         except Exception as exc:
             result["reason"] = f"Fehler: {exc}"
         finally:

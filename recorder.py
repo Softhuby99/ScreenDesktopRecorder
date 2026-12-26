@@ -351,6 +351,7 @@ class RecorderThread(threading.Thread):
                 system_audio_args=system_args,
                 system_gain=self.settings.get("system_gain", 1.0),
                 system_offset_ms=self.settings.get("system_offset_ms", 0),
+                system_separate=self.settings.get("system_separate", False),
             )
             self.command = list(cmd)
 

@@ -135,8 +135,19 @@ WASAPI-Loopback (PyAudioWPatch) digital abgegriffen - auch ohne "Stereomix" -
 und mit dem Mikrofon gemischt (eigener Lautstaerkeregler). Ohne Mikrofon
 ("Kein Audio") wird nur der Systemton aufgenommen. "Systemton kalibrieren"
 misst dessen Versatz. Mit Lautsprechern hoert das Mikrofon den Systemton
-zusaetzlich (Echo) - dann Kopfhoerer nutzen. Der Sync-Marker wird bei aktivem
-Systemton uebersprungen. Details: `plan-systemton.md`.
+zusaetzlich (Echo) - dann Kopfhoerer nutzen. Details: `plan-systemton.md`.
+
+**Systemton + Sync-Marker (Windows, ab 26.12.2026):** Bei aktivem Systemton
+laeuft der Sync-Marker bei jeder Videoaufnahme automatisch. Grund: Auf
+langsamen Rechnern schwankt die Verspaetung des Systemtons von Aufnahme zu
+Aufnahme (gemessen auf einem aelteren Notebook: 0,65-1,35 s, abhaengig davon,
+wie lange FFmpeg zum Oeffnen von Mikrofon und Bildschirm braucht) - ein
+kalibrierter fester Wert hilft dort nicht. Gemessen wird am digital
+mitgeschnittenen Piepton. Mit Mikrofon werden Mikrofon und Systemton als
+getrennte Spuren aufgenommen; nach dem Stoppen wird nur der Systemton um den
+gemessenen Wert verschoben und dann mit dem Mikrofon gemischt (das Mikrofon
+behaelt seinen eigenen kalibrierten Versatz). Klappt die Messung nicht, werden
+beide trotzdem (ohne Korrektur) zusammengemischt.
 
 **Systemton unter Linux:** Derselbe Haken funktioniert auch unter Linux. Hier
 liest FFmpeg die PulseAudio/PipeWire-"Monitor"-Quelle des Standard-
