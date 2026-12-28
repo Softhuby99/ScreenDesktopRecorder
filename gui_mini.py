@@ -161,6 +161,8 @@ class MiniPanel(ctk.CTkToplevel):
         """Farbige Zeile unter der Leiste ("Bitte warten", "Jetzt loslegen"); "" blendet sie aus."""
         if text:
             self.hint_label.configure(text=text, fg_color=color)
+            if self.hint_label.winfo_manager():
+                return      # nur der Text ändert sich (Restzeit, zweimal pro Sekunde)
             self.hint_label.pack(side="bottom", fill="x", before=self._container)
         else:
             self.hint_label.pack_forget()

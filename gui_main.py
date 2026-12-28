@@ -29,6 +29,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+import auto_stop
 from audio_devices import (
     audio_inputs_from_command, default_output_device_name,
     find_meter_devices_for, get_audio_sources, guess_microphone_default,
@@ -81,6 +82,7 @@ from gui_logic import (
 )
 from gui_guide import GuideView
 from gui_mini import MiniPanel
+from gui_timer import CountdownDialog, TimerControls
 from guide_logic import VIEW_EXPERT, VIEW_GUIDE, initial_system_audio
 from optimizer import (
     OPTIMIZE_PROFILES, OptimizeThread, get_profile, suggest_output_path,
@@ -155,6 +157,18 @@ class MainWindow(ctk.CTk):
         self._timer_job = None
         self._region_job = None
         self._blink_state = True
+
+        # Aufnahme-Timer (siehe auto_stop.py). Bewusst nach jedem Programmstart
+        # aus; gemerkt werden nur Dauer und Aktion.
+        saved = load_settings()
+        self.timer_on_var = ctk.BooleanVar(value=False)
+        self.timer_h_var = ctk.StringVar(value=str(saved.get("timer_hours", "0")))
+        self.timer_m_var = ctk.StringVar(value=str(saved.get("timer_minutes", "30")))
+        self.timer_action_var = ctk.StringVar(value=auto_stop.ACTION_LABELS.get(
+            saved.get("timer_action"), auto_stop.ACTION_LABELS[auto_stop.ACTION_STOP]))
+        self._autostop: dict | None = None    # {"seconds", "action", "limit"} der Aufnahme
+        self._autostop_fired = False
+        self._countdown: CountdownDialog | None = None
 
         # Schließen (siehe _on_close): "schließt" erst nach Ja/Nein der
         # Rückfrage; _close_dialog_open schützt die offene Rückfrage vor
@@ -279,6 +293,7 @@ class MainWindow(ctk.CTk):
             fg_color=COLOR_BG_INPUT, hover_color=COLOR_BG_HOVER,
             font=("Segoe UI", 12), command=self._browse_folder,
         ).pack(side="left", padx=(8, 0))
+        TimerControls(save_card, self).pack(fill="x", padx=14, pady=(0, 14))
 
         # ---------------- Kopfbereich (fix, oberhalb der Tabs) ----------------
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -881,6 +896,9 @@ class MainWindow(ctk.CTk):
             "audio_offset_ms": self._audio_offset_ms(),
             "audio_offsets": self._audio_offsets,
             "sync_markers": self._sync_markers,
+            "timer_hours": self.timer_h_var.get().strip(),
+            "timer_minutes": self.timer_m_var.get().strip(),
+            "timer_action": auto_stop.action_from_label(self.timer_action_var.get()),
         })
         if self._audio_devices_loaded:
             label = self.audio_var.get()
@@ -1938,6 +1956,19 @@ class MainWindow(ctk.CTk):
             messagebox.showerror("Ungültiger Pfad", "Der Speicherort existiert nicht.")
             return
 
+        autostop = None
+        if self.timer_on_var.get():
+            seconds = auto_stop.parse_duration(self.timer_h_var.get(), self.timer_m_var.get())
+            if seconds is None:
+                messagebox.showwarning(
+                    "Timer", "Bitte für den Timer eine Dauer zwischen 1 Minute und "
+                             "24 Stunden eintragen (nur ganze Zahlen).")
+                return
+            autostop = {"seconds": seconds, "limit": None,
+                        "action": auto_stop.action_from_label(self.timer_action_var.get())}
+        if self._countdown is not None:
+            self._countdown._finish(False)     # neue Aufnahme: PC bleibt an
+
         audio_only = self.tabview.get() == TAB_AUDIO
 
         audio_label = self.audio_var.get()
@@ -2052,6 +2083,9 @@ class MainWindow(ctk.CTk):
             on_stopped=lambda p, s: self._post_to_gui(self._on_recording_stopped, p, s),
             on_error=lambda m: self._post_to_gui(self._on_recording_error, m),
         )
+        self._autostop, self._autostop_fired = autostop, False
+        if autostop:
+            auto_stop.keep_awake(True)
         self.recorder.start()
 
         self._set_status("Aufnahme wird gestartet ...", COLOR_ACCENT)
@@ -2072,6 +2106,9 @@ class MainWindow(ctk.CTk):
             on_pause=self._toggle_pause, on_stop=self._stop_recording,
         )
         self.mini_panel.set_fps_text("Audio" if audio_only else f"{self.fps_var.get()} FPS")
+        if self._autostop:
+            # Vorläufig, falls der Marker nie endet; genau ab "Jetzt loslegen".
+            self._autostop["limit"] = self._autostop["seconds"] + 30
         self._tick_timer()
         if self._marker_plan:
             self.mini_panel.set_hint("Bitte warten: 3 Pieptöne …", COLOR_WARNING)
@@ -2084,11 +2121,64 @@ class MainWindow(ctk.CTk):
         if self._closing or panel is None or panel is not self.mini_panel:
             return      # Aufnahme inzwischen gestoppt (oder schon die nächste)
         panel.set_hint("✓  Jetzt loslegen", COLOR_SUCCESS)
+        if self._autostop and self.recorder is not None:
+            self._autostop["limit"] = self.recorder.get_elapsed() + self._autostop["seconds"]
 
         def clear():
             if panel is self.mini_panel:
                 panel.set_hint("")
+                if self._autostop:
+                    self._autostop["show"] = True   # ab jetzt Restzeit statt Hinweis
+                    self._show_remaining()
         self.after(GO_HINT_SHOW_MS, clear)
+
+    # ---- Aufnahme-Timer (siehe auto_stop.py) ----------------------------
+    def _show_remaining(self):
+        stop = self._autostop
+        if stop and stop.get("show") and self.mini_panel and self.recorder:
+            self.mini_panel.set_hint(
+                auto_stop.remaining_text(stop["limit"] - self.recorder.get_elapsed(),
+                                         stop["action"]), COLOR_BG_INPUT)
+
+    def _autostop_due(self) -> bool:
+        stop = getattr(self, "_autostop", None)
+        return bool(stop and stop["limit"] is not None and self.recorder is not None
+                    and self.recorder.get_elapsed() >= stop["limit"])
+
+    def _autostop_saved(self) -> bool:
+        """
+        Datei ist fertig gespeichert (inkl. Ton-Abgleich). True, wenn der Timer
+        sie beendet hat und jetzt der Countdown läuft - dann keine Rückfragen,
+        es sitzt vermutlich niemand davor.
+        """
+        if not getattr(self, "_autostop_fired", False):
+            return False
+        self._autostop_fired = False
+        action = self._autostop["action"]
+        self.timer_on_var.set(False)      # die nächste Aufnahme läuft ohne Timer
+        if action == auto_stop.ACTION_STOP:
+            return False
+        self._countdown = CountdownDialog(self, action,
+                                          lambda go: self._countdown_done(action, go))
+        return True
+
+    def _countdown_done(self, action: str, execute: bool):
+        self._countdown = None
+        if self._closing:
+            return
+        if not execute or self.recorder is not None:
+            self._set_status("Abgebrochen – der PC bleibt an. Die Aufnahme ist gespeichert.",
+                             COLOR_SUCCESS)
+            return
+        self._save_settings()
+
+        def worker():
+            try:
+                auto_stop.perform(action)
+            except Exception as exc:
+                self._post_to_gui(self._set_status, f"Das hat nicht geklappt: {exc}",
+                                  COLOR_DANGER)
+        threading.Thread(target=worker, daemon=True).start()
 
     def _tick_timer(self):
         """Aktualisiert Timer + Blinkpunkt im Sekundentakt."""
@@ -2097,12 +2187,18 @@ class MainWindow(ctk.CTk):
 
         try:
             self.mini_panel.update_timer(self.recorder.get_elapsed())
+            self._show_remaining()
             if not self.recorder.is_paused:
                 self._blink_state = not self._blink_state
                 self.mini_panel.blink_dot(self._blink_state)
         except Exception:
             return
 
+        if self._autostop_due():
+            self._timer_job = None
+            self._autostop_fired = True
+            self._stop_recording()
+            return
         self._timer_job = self.after(500, self._tick_timer)
 
     def _toggle_pause(self) -> bool:
@@ -2171,6 +2267,10 @@ class MainWindow(ctk.CTk):
         self.lift()
         self.recorder = None
         self._resume_meters()
+        if self._autostop:
+            auto_stop.keep_awake(False)
+        if not success:
+            self._autostop_fired = False      # nach einem Fehler bleibt der PC an
 
         # IMMER ein Log schreiben - unabhaengig von Erfolg oder Fehler.
         # Frueher entstand nur im Verdachtsfall eines, wodurch ausgerechnet
@@ -2179,6 +2279,12 @@ class MainWindow(ctk.CTk):
         # Aufnahme ist der Preis dafuer, dass ein Problem immer
         # nachvollziehbar ist.
         log_path = self._write_recording_log(path, stderr_lines, command, elapsed, success)
+
+        if self._autostop:
+            self._append_recording_log(log_path, "Timer:          " + (
+                f"{auto_stop.format_duration(self._autostop['seconds'])}, danach "
+                f"{auto_stop.ACTION_LABELS[self._autostop['action']]}, "
+                + ("abgelaufen" if self._autostop_fired else "vorher beendet")))
 
         if success:
             marker_note = self._marker_log_note()
@@ -2240,6 +2346,8 @@ class MainWindow(ctk.CTk):
             self._set_optimize_file(path)
         self._start_diagnosis(path, elapsed, log_path, requested_fps,
                               self._recording_had_audio, audio_offset_ms)
+        if self._autostop_saved():
+            return
         sync_line = ""
         if fix_result is not None:
             if fix_result.get("fixed"):

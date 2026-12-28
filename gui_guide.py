@@ -24,6 +24,7 @@ from config import (
     COLOR_TEXT_PRIMARY, COLOR_WARNING, MODE_FULLSCREEN, MODE_REGION, NO_AUDIO_LABEL,
     RADIUS_LG, RADIUS_MD, RADIUS_SM,
 )
+from gui_timer import TimerControls
 from gui_widgets import LevelMeterBar
 from guide_images import IMAGES
 from platform_utils import IS_WINDOWS
@@ -436,6 +437,9 @@ class GuideView(ctk.CTkFrame):
         self._summary(card, "Ton", " + ".join(sounds) or "kein Ton", self.change_sound, 2,
                       COLOR_TEXT_PRIMARY if sounds else COLOR_WARNING)
         self._summary(card, "Speicherort", app.path_var.get(), self._change_folder, (2, 12))
+        TimerControls(self._card(), app,
+                      on_change=lambda: self.after(50, self._update_scrollbar),
+                      ).pack(fill="x", padx=16, pady=12)
         self._nav("●   Aufnahme starten", self._start, color=COLOR_DANGER,
                   hover=COLOR_DANGER_HOVER)
 

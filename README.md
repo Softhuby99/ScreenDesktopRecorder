@@ -64,6 +64,8 @@ installiert alle Abhängigkeiten sowie PyInstaller und baut
 | `gui_guide.py` | Geführter Assistent mit Bildern (liegt über den Experten-Einstellungen) |
 | `guide_logic.py` | Ablauf des Assistenten (GUI-frei, testbar) |
 | `guide_images.py` | Bilder des Assistenten (erzeugt mit `tools/guide-bilder/erzeugen.js`) |
+| `auto_stop.py` | Aufnahme-Timer: Dauer, Restzeit, Herunterfahren/Ruhemodus (GUI-frei) |
+| `gui_timer.py` | Timer-Einstellzeile und abbrechbarer Countdown |
 | `gui_mini.py` | Schwebendes Mini-Bedienfeld während der Aufnahme |
 | `gui_widgets.py` | Wiederverwendbare UI-Bausteine (z. B. der bunte Pegelbalken) |
 | `benchmark.py` | Automatischer Performance-Test (Thread) |
@@ -96,6 +98,20 @@ Nach dem Start führt der Assistent Schritt für Schritt zur Aufnahme.
   vom eigentlichen Inhalt nichts weggeschnitten wird.
 - **Experten-Ansicht** (Knopf oben rechts) zeigt alle Einstellungen wie bisher.
   Die zuletzt benutzte Ansicht wird gemerkt.
+
+## Aufnahme-Timer
+
+Bei Bedarf einschalten (nach jedem Programmstart aus): Dauer von 1 Minute bis
+24 Stunden, danach *Aufnahme beenden*, *PC herunterfahren* oder *Ruhemodus*.
+
+- Die Zeit läuft ab "Jetzt loslegen"; Pausen zählen nicht mit.
+- Vor Herunterfahren/Ruhemodus wird die Datei fertig gespeichert (inkl.
+  Ton-Abgleich), dann läuft ein abbrechbarer Countdown von 60 Sekunden.
+- Nach einem Stopp von Hand oder einem Fehler bleibt der PC an.
+- Heruntergefahren wird ohne Zwang: Programme mit ungespeicherten Daten
+  können es anhalten.
+- Unter Windows bleiben PC und Bildschirm während der Timer-Aufnahme wach.
+- Bietet der PC keinen Energiesparmodus, wird der Ruhezustand benutzt.
 
 ## Video- und Audio-Tab (Experten-Ansicht)
 
