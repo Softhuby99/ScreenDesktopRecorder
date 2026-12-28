@@ -61,6 +61,9 @@ installiert alle Abhängigkeiten sowie PyInstaller und baut
 |---|---|
 | `main.py` | Einstiegspunkt, Abhängigkeits-Check, Plattform-Vorbereitung |
 | `gui_main.py` | Hauptfenster (CustomTkinter, Dark Mode) - Tabs "Video" und "Audio" |
+| `gui_guide.py` | Geführter Assistent mit Bildern (liegt über den Experten-Einstellungen) |
+| `guide_logic.py` | Ablauf des Assistenten (GUI-frei, testbar) |
+| `guide_images.py` | Bilder des Assistenten (erzeugt mit `tools/guide-bilder/erzeugen.js`) |
 | `gui_mini.py` | Schwebendes Mini-Bedienfeld während der Aufnahme |
 | `gui_widgets.py` | Wiederverwendbare UI-Bausteine (z. B. der bunte Pegelbalken) |
 | `benchmark.py` | Automatischer Performance-Test (Thread) |
@@ -78,7 +81,23 @@ installiert alle Abhängigkeiten sowie PyInstaller und baut
 | `tools/` | Historische Diagnose-Skripte (keine Tests), Windows-Diagnose, Sync-Werkzeuge |
 | `settings_store.py` | Merkt sich Tonquelle, Speicherort, FPS, Encoder und Preset zwischen zwei Starts (`%APPDATA%\ScreenRecPro\settings.json` bzw. `~/.config/ScreenRecPro/settings.json`) |
 
-## Video- und Audio-Tab
+## Geführter Assistent
+
+Nach dem Start führt der Assistent Schritt für Schritt zur Aufnahme.
+
+- **Beim ersten Start** (keine Einrichtung gespeichert): Ton wählen
+  (Systemton ist vorausgewählt), Systemtest, und wenn ein Mikrofon ohne
+  gespeicherten Versatz gewählt ist, dessen Kalibrierung (nur Windows).
+- **Danach** nur noch: Video oder nur Ton, Vollbild oder Bereich, Starten.
+- Der Systemton braucht keine Kalibrierung, sein Versatz wird in jeder
+  Videoaufnahme über den Sync-Marker gemessen.
+- Während der Pieptöne zeigt das Mini-Bedienfeld "Bitte warten", danach
+  "Jetzt loslegen". Dieser Hinweis kommt erst hinter dem Schnittpunkt, damit
+  vom eigentlichen Inhalt nichts weggeschnitten wird.
+- **Experten-Ansicht** (Knopf oben rechts) zeigt alle Einstellungen wie bisher.
+  Die zuletzt benutzte Ansicht wird gemerkt.
+
+## Video- und Audio-Tab (Experten-Ansicht)
 
 Das Hauptfenster ist in zwei Tabs aufgeteilt:
 

@@ -39,7 +39,7 @@ from calibration import (
     CALIB_FLASH_S, SOURCE_CALIBRATED, SOURCE_MANUAL, CalibrationThread,
     draw_delay_ms, offset_note, remember_offset, stored_offset,
 )
-from syncfix import MarkerThread, SyncFixThread, describe_fix
+from syncfix import CUT_MARGIN_S, MarkerThread, SyncFixThread, describe_fix
 from benchmark import BenchmarkThread
 from config import (
     APP_NAME, APP_VERSION, AUDIO_OFFSET_MAX_MS, AUDIO_OFFSET_MIN_MS, AUDIO_OFFSET_STEPS,
@@ -79,7 +79,9 @@ from gui_logic import (
     recording_running, recording_source_kind, remove_partial_output,
     wait_for_recorder_startup, wait_for_workers,
 )
+from gui_guide import GuideView
 from gui_mini import MiniPanel
+from guide_logic import VIEW_EXPERT, VIEW_GUIDE, initial_system_audio
 from optimizer import (
     OPTIMIZE_PROFILES, OptimizeThread, get_profile, suggest_output_path,
 )
@@ -98,12 +100,30 @@ ctk.set_default_color_theme("blue")
 TAB_VIDEO = "🎥  Video"
 TAB_AUDIO = "🎙️  Audio"
 
+# Der Hinweis "Jetzt loslegen" erscheint so lange nach dem Marker, dass der
+# Schnittpunkt (syncfix.CUT_MARGIN_S + bis zum nächsten Schlüsselbild) sicher
+# vorbei ist - sonst fehlte der Anfang dessen, was der Nutzer dann startet.
+GO_HINT_DELAY_MS = int((CUT_MARGIN_S + 0.75) * 1000)
+GO_HINT_SHOW_MS = 4000
+
+
+def tell_guide(win, method: str, *args) -> bool:
+    """Meldung an den Assistenten; False, wenn er nicht (sichtbar) da ist."""
+    guide = getattr(win, "guide", None)
+    if guide is None:
+        return False
+    getattr(guide, method)(*args)
+    return bool(getattr(win, "_guide_visible", False))
+
 
 class MainWindow(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME} v{APP_VERSION} [{BUILD_STAMP}]")
-        self.geometry("560x840")
+        # Auf kleinen Notebook-Bildschirmen (z. B. 1366 x 768) nicht höher als
+        # der Bildschirm - sonst lägen die Knöpfe unten außerhalb.
+        height = min(840, int(self.winfo_screenheight() / self._get_window_scaling()) - 90)
+        self.geometry(f"560x{max(380, height)}")
         # Deutlich kleinere Mindestgroesse als frueher: das Fenster ist per
         # Maus frei in der Groesse veraenderbar (Tk-Standardverhalten, hier
         # nicht eingeschraenkt), und der Inhalt wird beim Verkleinern
@@ -180,12 +200,37 @@ class MainWindow(ctk.CTk):
 
         self._build_ui()
         self._restore_settings()
+        self.system_audio_var.set(initial_system_audio(self._saved_settings))
+        self._guide_visible = False
+        self.guide = GuideView(self)
+        self._show_view(self._saved_settings.get("view", VIEW_GUIDE), save=False)
         self._check_environment()
         self._load_audio_devices_async()
         self._load_meter_devices_async()
         self._poll_meters()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ==================================================================
+    # ANSICHT: ASSISTENT / EXPERTEN (siehe gui_guide.py)
+    # ==================================================================
+    def _show_view(self, view: str, save: bool = True):
+        self._guide_visible = view != VIEW_EXPERT
+        if self._guide_visible:
+            self.guide.place(relx=0, rely=0, relwidth=1, relheight=1)
+            self.guide.lift()
+            if not self.guide._busy:
+                self.guide.show(self.guide.step)   # Änderungen der Experten-Ansicht zeigen
+        else:
+            self.guide.place_forget()
+        if save:
+            self._saved_settings["view"] = VIEW_GUIDE if self._guide_visible else VIEW_EXPERT
+            self._save_settings()
+
+    def _select_kind(self, audio_only: bool):
+        """Video oder nur Ton - entspricht dem Tabwechsel in der Experten-Ansicht."""
+        self.tabview.set(TAB_AUDIO if audio_only else TAB_VIDEO)
+        self._on_tab_change()
 
     # ==================================================================
     # UI-AUFBAU
@@ -238,6 +283,11 @@ class MainWindow(ctk.CTk):
         # ---------------- Kopfbereich (fix, oberhalb der Tabs) ----------------
         header = ctk.CTkFrame(self, fg_color="transparent")
         header.pack(side="top", fill="x", padx=24, pady=(22, 8))
+        ctk.CTkButton(
+            header, text="✨  Assistent", width=110, height=30, corner_radius=RADIUS_SM,
+            fg_color=COLOR_BG_CARD, hover_color=COLOR_BG_HOVER, font=("Segoe UI", 12),
+            command=lambda: self._show_view(VIEW_GUIDE),
+        ).pack(side="right", anchor="n")
 
         ctk.CTkLabel(
             header, text=APP_NAME,
@@ -842,6 +892,7 @@ class MainWindow(ctk.CTk):
 
     def _set_status(self, text: str, color: str = COLOR_TEXT_MUTED):
         self.status_label.configure(text=text, text_color=color)
+        tell_guide(self, "set_status", text, color)
 
     def _post_to_gui(self, fn, *args):
         """
@@ -967,6 +1018,7 @@ class MainWindow(ctk.CTk):
                 )
         self._audio_devices_loaded = True
         self.audio_var.set(selected)
+        tell_guide(self, "devices_loaded")
 
     # ==================================================================
     # MIKROFON-/LAUTSPRECHER-VORSCHAU (Audio-Tab)
@@ -1182,6 +1234,7 @@ class MainWindow(ctk.CTk):
         if self._mic_level_meter:
             rms, peak = self._mic_level_meter.get_level()
             self.mic_meter.set_level(rms, peak)
+            tell_guide(self, "set_level", rms, peak)
         if self._speaker_level_meter:
             rms, peak = self._speaker_level_meter.get_level()
             self.speaker_meter.set_level(rms, peak)
@@ -1219,6 +1272,7 @@ class MainWindow(ctk.CTk):
             self.region = None
             self.mode_var.set(MODE_FULLSCREEN)
             self.region_label.configure(text="")
+        tell_guide(self, "region_done", bool(result))
 
     def _on_encoder_change(self, value: str):
         if self._closing:
@@ -1450,6 +1504,7 @@ class MainWindow(ctk.CTk):
 
     def _bench_progress(self, text: str):
         self.bench_status.configure(text=text, text_color=COLOR_TEXT_MUTED)
+        tell_guide(self, "work_progress", text)
 
     def _bench_finish(self, result: dict):
         # Entscheidungs-Matrix anwenden
@@ -1466,12 +1521,15 @@ class MainWindow(ctk.CTk):
         )
         self._reset_bench_buttons()
         self._save_settings()
-        messagebox.showinfo(result["title"], result["message"])
+        # Der Assistent zeigt das Ergebnis auf seiner Seite - ohne Dialog.
+        if not tell_guide(self, "bench_done", result["message"], result["color"], True):
+            messagebox.showinfo(result["title"], result["message"])
 
     def _bench_error(self, message: str):
         self.bench_status.configure(text=message, text_color=COLOR_DANGER)
         self._reset_bench_buttons()
-        messagebox.showerror("Benchmark fehlgeschlagen", message)
+        if not tell_guide(self, "bench_done", message, COLOR_DANGER, False):
+            messagebox.showerror("Benchmark fehlgeschlagen", message)
 
     def _reset_bench_buttons(self):
         self.bench_btn.configure(state="normal", text="⚡  System testen & optimieren")
@@ -1602,7 +1660,7 @@ class MainWindow(ctk.CTk):
         entry = stored_offset(self._audio_offsets, SYSTEM_OFFSET_KEY)
         return int(entry["ms"]) if entry else 0
 
-    def _start_calibration(self, target: str = "mic"):
+    def _start_calibration(self, target: str = "mic", confirm: bool = True):
         if self._closing or self._calibrating() or self.recorder is not None:
             return
         if self._syncfix_active():
@@ -1639,7 +1697,8 @@ class MainWindow(ctk.CTk):
                  "• Lautsprecher einschalten (kein geschlossener Kopfhörer)\n"
                  "• Lautstärke mittel\n"
                  "• etwa eine Minute ruhig sein\n\n")
-        if not messagebox.askokcancel(
+        # confirm=False: der Assistent zeigt dieselben Hinweise auf seiner Seite.
+        if confirm and not messagebox.askokcancel(
             "Ton kalibrieren",
             f"Gemessen wird für:\n{label}\n\n"
             f"{hints}"
@@ -1680,6 +1739,7 @@ class MainWindow(ctk.CTk):
 
     def _calib_progress(self, text: str):
         getattr(self, "_calib_note_label", self.offset_note_label).configure(text=text)
+        tell_guide(self, "work_progress", text)
 
     def _close_calibration(self):
         self._close_flash_window()
@@ -1703,6 +1763,8 @@ class MainWindow(ctk.CTk):
         if not result.get("ok"):
             self._show_offset_note(self._current_audio_ident())
             self._show_system_note()
+            tell_guide(self, "calib_done", False,
+                       result.get("reason") or "Die Messung hat nicht geklappt.")
             messagebox.showwarning("Kalibrierung nicht möglich",
                                    (result.get("reason") or "Unbekannter Fehler.") + log_hint)
             return
@@ -1713,6 +1775,8 @@ class MainWindow(ctk.CTk):
             self._apply_stored_offset(ident)
         self._show_system_note()
         self._save_settings()
+        tell_guide(self, "calib_done", True, "Fertig. Der Abgleich ist für dieses Mikrofon "
+                                             "gespeichert.")
         what = (f"Der Ton kommt {late} ms zu spät." if late > 0 else
                 f"Der Ton kommt {-late} ms zu früh." if late < 0 else
                 "Ton und Bild sind bereits synchron.")
@@ -1757,6 +1821,7 @@ class MainWindow(ctk.CTk):
         self._close_calibration()
         self._show_system_note()
         self._show_offset_note(self._current_audio_ident())
+        tell_guide(self, "calib_done", False, message.split("\n")[0])
         messagebox.showerror("Kalibrierung fehlgeschlagen", message)
 
     # ---- Sync-Marker (während der Aufnahme) -----------------------------
@@ -1804,7 +1869,7 @@ class MainWindow(ctk.CTk):
         if not plan or self._closing:
             return
         self._flash_delays = []
-        self._open_flash_window(plan, "Sync-Marker – bitte kurz warten")
+        self._open_flash_window(plan, "Bitte warten, noch nichts starten")
         self._marker_thread = MarkerThread(
             on_flash=lambda due: self._post_to_gui(self._flash_at, due),
             on_done=lambda info: self._post_to_gui(self._marker_done, info),
@@ -1820,6 +1885,8 @@ class MainWindow(ctk.CTk):
                 self._marker_end_s = float(rec.get_elapsed())
             except Exception:
                 self._marker_end_s = None
+        if rec is not None:
+            self.after(GO_HINT_DELAY_MS, self._show_go_hint, self.mini_panel)
 
     def _run_syncfix(self, path: str, log_path, after):
         """
@@ -2007,7 +2074,21 @@ class MainWindow(ctk.CTk):
         self.mini_panel.set_fps_text("Audio" if audio_only else f"{self.fps_var.get()} FPS")
         self._tick_timer()
         if self._marker_plan:
+            self.mini_panel.set_hint("Bitte warten: 3 Pieptöne …", COLOR_WARNING)
             self._start_marker()
+        else:
+            self._show_go_hint(self.mini_panel)
+
+    def _show_go_hint(self, panel):
+        """"Jetzt loslegen" im Mini-Bedienfeld, verschwindet von selbst wieder."""
+        if self._closing or panel is None or panel is not self.mini_panel:
+            return      # Aufnahme inzwischen gestoppt (oder schon die nächste)
+        panel.set_hint("✓  Jetzt loslegen", COLOR_SUCCESS)
+
+        def clear():
+            if panel is self.mini_panel:
+                panel.set_hint("")
+        self.after(GO_HINT_SHOW_MS, clear)
 
     def _tick_timer(self):
         """Aktualisiert Timer + Blinkpunkt im Sekundentakt."""

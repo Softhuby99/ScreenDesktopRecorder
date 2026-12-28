@@ -47,6 +47,7 @@ class MiniPanel(ctk.CTkToplevel):
 
         # ---- Positionierung: oben mittig ----
         self._width, self._height = 330, 60
+        self._hint_height = 32
         screen_w = self.winfo_screenwidth()
         self.geometry(f"{self._width}x{self._height}+{(screen_w - self._width) // 2}+24")
 
@@ -56,9 +57,15 @@ class MiniPanel(ctk.CTkToplevel):
 
     # ------------------------------------------------------------------
     def _build_ui(self):
+        # Hinweiszeile (siehe set_hint) - nur bei Bedarf sichtbar
+        self.hint_label = ctk.CTkLabel(
+            self, text="", height=self._hint_height, corner_radius=0,
+            font=("Segoe UI", 14, "bold"), text_color="#FFFFFF",
+        )
         container = ctk.CTkFrame(
             self, fg_color=COLOR_BG_CARD, corner_radius=RADIUS_MD
         )
+        self._container = container
         container.pack(fill="both", expand=True, padx=2, pady=2)
 
         # --- Roter Aufnahme-Punkt (blinkt) ---
@@ -149,6 +156,15 @@ class MiniPanel(ctk.CTkToplevel):
     def update_timer(self, seconds: float):
         mins, secs = divmod(int(seconds), 60)
         self.timer_label.configure(text=f"{mins:02d}:{secs:02d}")
+
+    def set_hint(self, text: str, color: str = COLOR_BG_CARD):
+        """Farbige Zeile unter der Leiste ("Bitte warten", "Jetzt loslegen"); "" blendet sie aus."""
+        if text:
+            self.hint_label.configure(text=text, fg_color=color)
+            self.hint_label.pack(side="bottom", fill="x", before=self._container)
+        else:
+            self.hint_label.pack_forget()
+        self.geometry(f"{self._width}x{self._height + (self._hint_height if text else 0)}")
 
     def set_fps_text(self, text: str):
         self.fps_label.configure(text=text)
