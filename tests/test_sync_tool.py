@@ -46,6 +46,19 @@ class Pure(unittest.TestCase):
         self.assertEqual(scene.audio(5.0, 4, 0), bytes(16))
         self.assertEqual(len(scene.audio(0.0, 1000, -999)), 4000)
 
+    def test_time_left(self):
+        self.assertEqual(st.time_left(0.5, 1.0), "")
+        self.assertEqual(st.time_left(0.5, 30.0), "noch etwa 30 s")
+        self.assertEqual(st.time_left(0.25, 100.0), "noch etwa 5 Min.")
+        self.assertEqual(st.time_left(0.99, 100.0), "wird abgeschlossen")
+
+    def test_preview_size_and_jpeg_split(self):
+        self.assertEqual(st.preview_size((1246, 700)), (1246, 700))
+        self.assertEqual(st.preview_size((1920, 1080)), (1280, 720))
+        a, b = b"\xff\xd8a\xff\xd9", b"\xff\xd8bb\xff\xd9"
+        self.assertEqual(st._jpeg_frames(a + b + a), [a, b, a])
+        self.assertEqual(st._jpeg_frames(b""), [])
+
     def test_later_uses_delay(self):
         cmd = st.build_shift_command("a", "b", -250)
         self.assertIn("adelay=250:all=1", cmd)
@@ -79,7 +92,8 @@ class WithFfmpeg(unittest.TestCase):
         got = []
         dst = st.output_name(str(src))
         t = st.ShiftThread(str(src), dst, ms, cut, lambda *a: got.append(a))
-        t.run()
+        t.start()
+        t.join(60)
         self.assertEqual(got, [("", dst)])
         return dst
 
@@ -103,21 +117,46 @@ class WithFfmpeg(unittest.TestCase):
             self.assertAlmostEqual(st.video_info(short)["duration"], 24 - res["cut_s"], delta=0.7)
 
     def test_fast_cut_after_recording_keeps_sync(self):
-        # Mit gemeinsamer Uhr passt der Ton schon: Marker nur noch verlustfrei abschneiden.
+        # Marker abschneiden und Ton verschieben, ohne irgendetwas neu zu kodieren.
         import calibration
         import syncfix
         src, dst = str(self.dir / "f.mp4"), str(self.dir / "f2.mp4")
-        make_video(src, 0)
-        cmd = syncfix.build_fix_command(src, dst, 4.0, 12)
+        for late in (0, 330, 620):
+            make_video(src, late)
+            cmd = syncfix.build_fix_command(src, dst, 4.0, late)
+            self.assertNotIn("aac", cmd)
+            subprocess.run(cmd, check=True)
+            frames, _ = calibration.read_video_info(dst, st.marker_crop(640, 360), max_seconds=3)
+            flashes = calibration.flash_onsets(frames)
+            beeps = calibration.read_audio_onsets(dst, max_seconds=3)
+            self.assertEqual((len(flashes), len(beeps)), (2, 2))
+            for f, b in zip(flashes, beeps):
+                self.assertAlmostEqual(f, b, delta=0.035)
+
+    def test_copied_audio_is_exact_even_without_edit_list(self):
+        src, dst = str(self.dir / "n.mp4"), str(self.dir / "n2.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=s=320x180:r=30:d=20", "-f", "lavfi", "-i",
+                        "aevalsrc='0.5*sin(2*PI*1000*t)*between(t,9.3,9.5)':s=48000:d=20",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-c:a", "aac",
+                        src], check=True)
+        self.assertTrue(st.video_info(src)["aac"])
+        cmd = st.build_shift_command(src, dst, 777, 4.0, copy_audio=True)
         self.assertNotIn("aac", cmd)
         subprocess.run(cmd, check=True)
-        frames, _ = calibration.read_video_info(dst, st.marker_crop(640, 360), max_seconds=3)
-        flashes = calibration.flash_onsets(frames)
-        beeps = calibration.read_audio_onsets(dst, max_seconds=3)
-        self.assertEqual((len(flashes), len(beeps)), (2, 2))
-        for f, b in zip(flashes, beeps):
-            self.assertAlmostEqual(f, b, delta=0.035)
-        self.assertIn("aac", syncfix.build_fix_command(src, dst, 4.0, 60))
+
+        def tone(*extra):
+            pcm = subprocess.run(["ffmpeg", "-v", "error", *extra, "-i", dst, "-map", "0:a",
+                                  "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar",
+                                  "8000", "-f", "s16le", "-"], capture_output=True).stdout
+            return next(i for i in range(0, len(pcm), 2) if abs(
+                int.from_bytes(pcm[i:i + 2], "little", signed=True)) > 3000) / 16000
+        self.assertAlmostEqual(tone(), 9.3 - 4.0 - 0.777, delta=0.004)
+        self.assertAlmostEqual(tone("-ignore_editlist", "1"), 9.3 - 4.0 - 0.777, delta=0.026)
+
+    def test_other_audio_is_encoded(self):
+        self.assertIn("aac", st.build_shift_command("a", "b", 250))
+        self.assertIn("aac", st.build_shift_command("a", "b", -250, copy_audio=True))
 
     def test_no_marker(self):
         src = self.dir / "ohne.mp4"
@@ -129,6 +168,7 @@ class WithFfmpeg(unittest.TestCase):
         make_video(src, 0, seconds=12)
         scene = st.load_scene(str(src), 2.0, (640, 360))
         self.assertAlmostEqual(len(scene.frames), st.SCENE_S * st.SCENE_FPS, delta=2)
+        self.assertTrue(all(f[:2] == b"\xff\xd8" and f[-2:] == b"\xff\xd9" for f in scene.frames))
         peaks = scene.peaks(60, 0)
         self.assertGreater(peaks[7], 0.3)                 # Piepton bei 2,7 s
         self.assertLess(peaks[4], 0.05)

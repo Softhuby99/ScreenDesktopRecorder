@@ -46,14 +46,15 @@ class Detect(unittest.TestCase):
 
 @unittest.skipUnless(HAS_GUI, "customtkinter nicht installiert")
 class CloseDuringSync(unittest.TestCase):
-    def window(self, thread):
+    def window(self, thread, shift=None):
         import gui_main as gm
         win = types.SimpleNamespace(
             _closing=False, _close_dialog_open=False, recorder=None, _close_overlay=None,
-            _syncfix_thread=thread, _begin_closing=Mock(), _pump_events=Mock())
-        for name in ("_on_close", "_wait_for_syncfix", "_syncfix_active", "_sync_before_close"):
+            _syncfix_thread=thread, _shift_thread=shift, _begin_closing=Mock(), _pump_events=Mock())
+        for name in ("_on_close", "_wait_for_saves", "_wait_for_save", "_syncfix_active",
+                     "_shift_active", "_sync_before_close"):
             setattr(win, name, types.MethodType(getattr(gm.MainWindow, name), win))
-        win._finish_close = Mock(side_effect=lambda **_: self.alive.append(thread.is_alive()))
+        win._finish_close = Mock(side_effect=lambda **_: self.alive.append((thread or shift).is_alive()))
         self.alive = []
         return win
 
@@ -62,6 +63,12 @@ class CloseDuringSync(unittest.TestCase):
         thread.start()
         win = self.window(thread)
         win._on_close()
+        self.assertEqual(self.alive, [False])
+
+    def test_close_waits_for_sync_tool_save(self):
+        thread = threading.Thread(target=time.sleep, args=(0.4,), daemon=True)
+        thread.start()
+        self.window(None, thread)._on_close()
         self.assertEqual(self.alive, [False])
 
     def test_close_with_save_also_syncs(self):

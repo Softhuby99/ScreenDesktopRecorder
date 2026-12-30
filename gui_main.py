@@ -150,6 +150,7 @@ class MainWindow(ctk.CTk):
         # Sync-Marker (siehe syncfix.py)
         self._marker_thread: MarkerThread | None = None
         self._syncfix_thread: SyncFixThread | None = None
+        self._shift_thread = None       # Speichern im Sync-Werkzeug (läuft neben Aufnahmen)
         self._marker_plan: dict | None = None
         self._separate_tracks = False
         self._marker_end_s: float | None = None
@@ -1679,6 +1680,20 @@ class MainWindow(ctk.CTk):
         t = getattr(self, "_syncfix_thread", None)
         return t is not None and t.is_alive()
 
+    def _shift_active(self) -> bool:
+        t = getattr(self, "_shift_thread", None)
+        return t is not None and t.is_alive()
+
+    def shift_finished(self, problem: str, dst: str):
+        """Sync-Werkzeug hat gespeichert (im GUI-Thread); sein Fenster kann schon zu sein."""
+        name = os.path.basename(dst)
+        if problem:
+            self._set_status(f"Angeglichenes Video nicht gespeichert: {problem}", COLOR_DANGER)
+        else:
+            self._set_status(f"✓ Angeglichenes Video gespeichert: {name}", COLOR_SUCCESS)
+        if self.sync_window is not None:
+            self.sync_window.saved(problem, dst)
+
     # ---- Systemton --------------------------------------------------
     def _system_audio_enabled(self) -> bool:
         return bool(self.system_audio_var.get())
@@ -1975,6 +1990,10 @@ class MainWindow(ctk.CTk):
             # eine neue Aufnahme würde ihn überschreiben.
             self._set_status("Bitte warten – die letzte Aufnahme wird noch synchronisiert.",
                              COLOR_WARNING)
+            messagebox.showinfo(
+                "Einen Moment noch",
+                "Die letzte Aufnahme wird gerade noch fertiggestellt (Ton und Bild werden "
+                "angeglichen).\n\nBitte gleich noch einmal auf Aufnahme drücken.")
             return
 
         folder = self.path_var.get().strip()
@@ -2113,7 +2132,7 @@ class MainWindow(ctk.CTk):
         self._autostop, self._autostop_fired = autostop, False
         self._capture_lost_at = None
         if self.sync_window is not None:
-            self.sync_window.close()
+            self.sync_window.hide()     # käme sonst mit ins Bild; Speichern läuft weiter
         # Standby/Bildschirm-Aus würden die Bildaufnahme abbrechen.
         auto_stop.keep_awake(True)
         self.recorder.start()
@@ -2220,8 +2239,12 @@ class MainWindow(ctk.CTk):
             return
         self._save_settings()
 
+        saving = self._shift_thread
+
         def worker():
             try:
+                if saving is not None:
+                    saving.join()       # erst das angeglichene Video fertig schreiben
                 auto_stop.perform(action)
             except Exception as exc:
                 self._post_to_gui(self._set_status, f"Das hat nicht geklappt: {exc}",
@@ -2313,6 +2336,8 @@ class MainWindow(ctk.CTk):
         self._rec_loopback_summary = getattr(rec, "loopback_summary", "") if rec else ""
         self.deiconify()
         self.lift()
+        if self.sync_window is not None:
+            self.sync_window.deiconify()
         self.recorder = None
         self._resume_meters()
         self._capture_lost_at = getattr(rec, "capture_lost_at", None)
@@ -2801,6 +2826,7 @@ class MainWindow(ctk.CTk):
                     self._wait_for_recorder_shutdown(rec)
                     log_path = self._write_closing_log(rec)
                     self._sync_before_close(rec, log_path)
+                    self._wait_for_saves()
                 finally:
                     self._finish_close(wait_recorder=False)
                 return
@@ -2809,16 +2835,17 @@ class MainWindow(ctk.CTk):
             self._begin_closing("Aufnahme wird verworfen …")
             try:
                 self._discard_recording(rec)
+                self._wait_for_saves()
             finally:
                 self._finish_close(wait_recorder=False)
             return
 
-        if self._syncfix_active():
+        if self._syncfix_active() or self._shift_active():
             # Nicht abbrechen: ohne den Abgleich bliebe der Ton versetzt und
             # der Marker im Video. Das Fenster schließt danach von selbst.
-            self._begin_closing("Ton wird noch synchronisiert …")
+            self._begin_closing("Video wird noch fertiggestellt …")
             try:
-                self._wait_for_syncfix()
+                self._wait_for_saves()
             finally:
                 self._finish_close(wait_recorder=True)
             return
@@ -2834,12 +2861,24 @@ class MainWindow(ctk.CTk):
         if getattr(self, "_separate_tracks", False) or (
                 getattr(self, "_marker_plan", None) and getattr(self, "_marker_end_s", None)):
             self._run_syncfix(rec.output_path, log_path, lambda *_: None)
-            self._wait_for_syncfix()
 
-    def _wait_for_syncfix(self):
+    def _wait_for_saves(self):
+        """Vor dem Schließen: Abgleich der Aufnahme und Speichern im Sync-Werkzeug abwarten."""
+        if self._syncfix_active():
+            self._wait_for_save(
+                self._syncfix_thread, "Aufnahme wird noch fertiggestellt",
+                "Ton und Bild werden angeglichen",
+                "Trotzdem sofort schließen (Ton bleibt versetzt)")
+        if self._shift_active():
+            self._wait_for_save(
+                self._shift_thread, "Video wird noch gespeichert",
+                "Die angeglichene Datei wird geschrieben",
+                "Trotzdem sofort schließen (Speichern abbrechen)")
+
+    def _wait_for_save(self, thread, title: str, what: str, skip_text: str):
         """
-        Pumpend warten, bis der Ton-Abgleich fertig ist oder der Nutzer
-        "Sofort schließen" wählt (dann bricht _finish_close ihn ab; die
+        Pumpend warten, bis thread fertig ist oder der Nutzer "Sofort
+        schließen" wählt (dann bricht _finish_close ihn ab; die
         Originaldatei bleibt unverändert).
         """
         skip = []
@@ -2854,12 +2893,12 @@ class MainWindow(ctk.CTk):
                 for child in overlay.winfo_children():
                     child.destroy()
                 ctk.CTkLabel(
-                    overlay, text="Aufnahme wird noch fertiggestellt",
+                    overlay, text=title,
                     font=("Segoe UI", 18, "bold"), text_color=COLOR_TEXT_PRIMARY,
                 ).pack(pady=(22, 4))
                 text = ctk.CTkLabel(
                     overlay, font=("Segoe UI", 12), text_color=COLOR_TEXT_MUTED,
-                    text="Ton und Bild werden angeglichen.\n"
+                    text=f"{what}.\n"
                          "Das Programm schließt danach von selbst.")
                 text.pack()
                 bar = ctk.CTkProgressBar(overlay, height=12, corner_radius=RADIUS_SM,
@@ -2867,19 +2906,19 @@ class MainWindow(ctk.CTk):
                 bar.set(0)
                 bar.pack(fill="x", padx=28, pady=(16, 16))
                 ctk.CTkButton(
-                    overlay, text="Trotzdem sofort schließen (Ton bleibt versetzt)", height=32,
+                    overlay, text=skip_text, height=32,
                     corner_radius=RADIUS_SM, fg_color=COLOR_BG_INPUT, hover_color=COLOR_BG_HOVER,
                     font=("Segoe UI", 12), command=lambda: skip.append(True),
                 ).pack()
             except Exception:
                 bar = None
-        while self._syncfix_active() and not skip:
-            self._syncfix_thread.join(timeout=0.05)
+        while thread.is_alive() and not skip:
+            thread.join(timeout=0.05)
             if bar is not None:
                 try:
-                    done = self._syncfix_thread.progress()
+                    done = thread.progress()
                     bar.set(done)
-                    text.configure(text=f"Ton und Bild werden angeglichen: {done * 100:.0f} %\n"
+                    text.configure(text=f"{what}: {done * 100:.0f} %\n"
                                         "Das Programm schließt danach von selbst.")
                 except Exception:
                     bar = None
@@ -3000,7 +3039,8 @@ class MainWindow(ctk.CTk):
                 [self.benchmark_thread, self._optimize_thread, self._diagnosis_thread,
                  getattr(self, "_calib_thread", None),
                  getattr(self, "_marker_thread", None),
-                 getattr(self, "_syncfix_thread", None)],
+                 getattr(self, "_syncfix_thread", None),
+                 getattr(self, "_shift_thread", None)],
                 pump=self._pump_events,
             )
         finally:

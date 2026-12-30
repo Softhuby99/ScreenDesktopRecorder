@@ -19,31 +19,33 @@ import re
 import subprocess
 import sys
 import threading
+import time
 
 from calibration import evaluate, flash_onsets, read_audio_onsets, read_video_info
 from config import AUDIO_BITRATE
 from ffmpeg_utils import get_ffmpeg_path
 from platform_utils import get_subprocess_flags
 from syncfix import (
-    MARKER_BEEPS, check_fixed_file, choose_cut, coarse_lag, earliest_cut, pick_marker_flashes,
-    probe_file,
+    COPY_AUDIO_ARGS, FileProgress, MARKER_BEEPS, check_fixed_file, choose_cut, coarse_lag,
+    earliest_cut, pick_marker_flashes, probe_file,
 )
 
 MAX_SHIFT_MS = 5000
 SCENE_S = 6.0
 SCENE_FPS = 15
-SCENE_W = 480
+SCENE_MAX = (1280, 720)         # Vorschaubilder höchstens so groß (als JPEG im Speicher)
 RATE = 48000
 FRAME_BYTES = 4                 # Stereo, 16 Bit
 MARKER_SEARCH_S = 20.0          # so weit vorn wird nach dem Marker gesucht
 FLASH_MAX = (240, 140)          # wie gui_main.FLASH_W/FLASH_H
 FLASH_INSET = 8
 
+_AUDIO_RE = re.compile(r"Audio: (\w+)")
 _SIZE_RE = re.compile(r"Video: .*?\b(\d{2,5})x(\d{2,5})\b")
 
 
 def video_info(path: str, run=subprocess.run) -> dict:
-    """{"duration", "video", "audio", "size": (Breite, Höhe) | None}"""
+    """{"duration", "video", "audio", "size": (Breite, Höhe) | None, "aac": Ton nur AAC}"""
     texts = []
 
     def keep(*args, **kwargs):
@@ -53,6 +55,7 @@ def video_info(path: str, run=subprocess.run) -> dict:
     info = probe_file(path, run=keep)
     m = _SIZE_RE.search(texts[0])
     info["size"] = (int(m.group(1)), int(m.group(2))) if m else None
+    info["aac"] = set(_AUDIO_RE.findall(texts[0])) == {"aac"}
     return info
 
 
@@ -124,27 +127,34 @@ class Scene:
                 for c in range(columns)]
 
 
-def _ppm_frames(raw: bytes, w: int, h: int) -> list:
-    head, size = b"P6 %d %d 255\n" % (w, h), w * h * 3
-    return [head + raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
+def _jpeg_frames(raw: bytes) -> list:
+    """Aneinandergehängte JPEG-Bilder trennen (Ende FFD9, direkt danach Anfang FFD8)."""
+    parts = raw.split(b"\xff\xd9\xff\xd8")
+    last = len(parts) - 1
+    return [(b"\xff\xd8" if i else b"") + p + (b"\xff\xd9" if i < last else b"")
+            for i, p in enumerate(parts) if p]
+
+
+def preview_size(size) -> tuple[int, int]:
+    """Größe der Vorschaubilder: wie das Video, aber höchstens SCENE_MAX, gerade Zahlen."""
+    k = min(1.0, SCENE_MAX[0] / size[0], SCENE_MAX[1] / size[1])
+    return tuple(max(2, round(v * k / 2) * 2) for v in size)
 
 
 def load_scene(path: str, start: float, size, run=subprocess.run) -> Scene:
-    w = SCENE_W
-    h = max(2, round(w * size[1] / size[0] / 2) * 2)
-    if h > 300:
-        h, w = 300, max(2, round(300 * size[0] / size[1] / 2) * 2)
+    w, h = preview_size(size)
     base = [get_ffmpeg_path(), "-hide_banner", "-nostdin", "-v", "error"]
     flags = dict(capture_output=True, timeout=60, **get_subprocess_flags())
     video = run([*base, "-ss", f"{start:.3f}", "-t", f"{SCENE_S:.3f}", "-i", path, "-map", "0:v:0",
                  "-vf", f"fps={SCENE_FPS}:start_time=0,scale={w}:{h}",
-                 "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], **flags)
+                 "-c:v", "mjpeg", "-q:v", "4", "-pix_fmt", "yuvj420p", "-f", "image2pipe", "-"],
+                **flags)
     margin = MAX_SHIFT_MS / 1000.0
     a0 = max(0.0, start - margin)
     audio = run([*base, "-ss", f"{a0:.3f}", "-t", f"{start - a0 + SCENE_S + margin:.3f}",
                  "-i", path, "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0",
                  "-ar", str(RATE), "-ac", "2", "-f", "s16le", "-"], **flags)
-    frames = _ppm_frames(video.stdout or b"", w, h)
+    frames = _jpeg_frames(video.stdout or b"")
     if not frames:
         raise OSError("Dieser Abschnitt lässt sich nicht lesen.")
     return Scene(start, frames, audio.stdout or b"", a0)
@@ -199,10 +209,12 @@ class ScenePlayer:
 # Neue Datei
 # ---------------------------------------------------------------------------
 def build_shift_command(src: str, dst: str, shift_ms: int, cut_s: float = 0.0,
-                        max_s: float | None = None) -> list:
+                        max_s: float | None = None, copy_audio: bool = False) -> list:
     """
     Bild ab cut_s unverändert kopieren, Ton um shift_ms früher (negativ:
-    später) neu kodieren. max_s: nur so viel (Prüfausschnitt).
+    später). copy_audio (nur bei AAC): auch den Ton nur kopieren, das dauert
+    Sekunden statt Minuten. Muss vorn Stille dazu, wird er immer neu kodiert.
+    max_s: nur so viel (Prüfausschnitt).
     """
     start = cut_s + shift_ms / 1000.0
     limit = ["-t", f"{max_s:.3f}"] if max_s else []
@@ -212,6 +224,8 @@ def build_shift_command(src: str, dst: str, shift_ms: int, cut_s: float = 0.0,
            "-map", "0:v:0", "-map", "1:a", "-c:v", "copy"]
     if start < 0:
         cmd += ["-af", f"adelay={round(-start * 1000)}:all=1"]
+    elif copy_audio:
+        return cmd + [*COPY_AUDIO_ARGS, "-movflags", "+faststart", dst]
     return cmd + ["-c:a", "aac", "-b:a", AUDIO_BITRATE, "-movflags", "+faststart", dst]
 
 
@@ -223,6 +237,26 @@ def build_clip_command(src: str, dst: str, shift_ms: int, start_s: float,
     cmd[i:i + 2] = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
                     "-pix_fmt", "yuv420p"]
     return cmd
+
+
+def time_left(progress: float, elapsed_s: float) -> str:
+    """Restzeit in Worten; leer, solange sie noch nicht abschätzbar ist."""
+    if elapsed_s < 2.0 or progress < 0.02:
+        return ""
+    if progress >= 0.99:
+        return "wird abgeschlossen"
+    left = elapsed_s * (1.0 - progress) / progress
+    if left < 60:
+        return f"noch etwa {max(5, round(left / 5) * 5)} s"
+    return f"noch etwa {round(left / 60)} Min."
+
+
+def background_flags() -> dict:
+    """Wie get_subprocess_flags, aber nachrangig: eine Aufnahme nebenher geht vor."""
+    flags = get_subprocess_flags()
+    if "creationflags" in flags:
+        flags["creationflags"] |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    return flags
 
 
 def output_name(path: str) -> str:
@@ -246,6 +280,8 @@ class ShiftThread(threading.Thread):
         self.src, self.dst, self.shift_ms, self.cut_s = src, dst, shift_ms, cut_s
         self._on_finish, self._popen, self._probe = on_finish, popen, probe
         self._tmp = os.path.splitext(dst)[0] + ".tmp.mp4"
+        self._progress = FileProgress(src, self._tmp)
+        self._began = time.monotonic()
         self._cancelled = threading.Event()
         self._lock = threading.Lock()
         self._process = None
@@ -263,26 +299,29 @@ class ShiftThread(threading.Thread):
     kill = cancel
 
     def progress(self) -> float:
-        try:
-            return min(0.99, os.path.getsize(self._tmp) / max(1, os.path.getsize(self.src)))
-        except OSError:
-            return 0.0
+        return self._progress.value()
+
+    def time_left(self) -> str:
+        return time_left(self.progress(), time.monotonic() - self._began)
 
     def _work(self) -> str:
+        info = video_info(self.src)
         with self._lock:
             if self._cancelled.is_set():
                 return "abgebrochen"
             self._process = self._popen(
-                build_shift_command(self.src, self._tmp, self.shift_ms, self.cut_s),
+                build_shift_command(self.src, self._tmp, self.shift_ms, self.cut_s,
+                                    copy_audio=info["aac"]),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                **get_subprocess_flags())
+                **background_flags())
         _out, err = self._process.communicate()
+        self._progress.done()
         if self._cancelled.is_set():
             return "abgebrochen"
         if self._process.returncode != 0:
             lines = (err or b"").decode("utf-8", errors="ignore").strip().splitlines()
             return lines[-1] if lines else "FFmpeg-Fehler"
-        problem = check_fixed_file(self._probe(self.src), self._probe(self._tmp), self.cut_s,
+        problem = check_fixed_file(info, self._probe(self._tmp), self.cut_s,
                                    tolerance_s=2.0 + abs(self.shift_ms) / 1000.0)
         if not problem:
             os.replace(self._tmp, self.dst)

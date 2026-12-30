@@ -9,6 +9,7 @@ Rechenarbeit läuft in Threads; sie legen Ergebnisse in eine Warteschlange,
 die nur _tick() im GUI-Thread liest.
 """
 
+import io
 import os
 import queue
 import tempfile
@@ -17,6 +18,7 @@ import tkinter as tk
 from tkinter import filedialog
 
 import customtkinter as ctk
+from PIL import Image, ImageTk
 
 import sync_tool as st
 from config import (
@@ -26,7 +28,8 @@ from config import (
 )
 from platform_utils import get_subprocess_flags, open_file_manager, open_with_default_app
 
-TRACK_W = 600
+START_W, START_H = 720, 760     # Fenstergröße beim Öffnen (kleiner, wenn der Bildschirm klein ist)
+MIN_W, MIN_H = 640, 500
 THUMB_H, WAVE_H = 50, 70
 TICK_MS = 33
 
@@ -47,18 +50,27 @@ class SyncWindow(ctk.CTkToplevel):
         super().__init__(app, fg_color=COLOR_BG_MAIN)
         self.app = app
         self.title("Ton und Bild angleichen")
-        self.resizable(False, False)
         self.path, self.info, self.scene, self.player = None, None, None, None
         self.shift, self.cut_s = 0, None
         self._thumbs, self._image, self._drag = [], None, None
+        self._shown = None              # (Bild, Breite, Höhe), das gerade zu sehen ist
+        self._tw = 600                  # Breite der Spuren, folgt der Fenstergröße
+        self._resize_job = None
+        self._at = 0.0                  # gezeigte Stelle der Szene
         self._results: queue.SimpleQueue = queue.SimpleQueue()
         self._token = 0                 # nur das neueste Laden zählt
         self._job, self._clip = None, None
         self._build()
+        scale = self._get_window_scaling()
+        self.minsize(MIN_W, MIN_H)
+        self.geometry(f"{min(START_W, int(self.winfo_screenwidth() / scale) - 20)}x"
+                      f"{max(MIN_H, min(START_H, int((self.winfo_screenheight() - 90) / scale)))}")
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<space>", lambda _e: self._toggle_play())
         self.bind("<Left>", lambda _e: self._nudge(10))
         self.bind("<Right>", lambda _e: self._nudge(-10))
+        self.bind("<F11>", lambda _e: self._fullscreen())
+        self.bind("<Escape>", lambda _e: self._fullscreen(False))
         self._enable(False)
         self._tick()
 
@@ -72,16 +84,25 @@ class SyncWindow(ctk.CTkToplevel):
 
     def _build(self):
         box = ctk.CTkFrame(self, fg_color="transparent")
-        box.pack(padx=16, pady=12)
+        box.pack(padx=16, pady=12, fill="both", expand=True)
         top = ctk.CTkFrame(box, fg_color="transparent")
         top.pack(fill="x")
-        self._button(top, "Video öffnen …", self.choose, 120, main=True).pack(side="left")
+        self._top = top
+        self.open_btn = self._button(top, "Video öffnen …", self.choose, 120, main=True)
+        self.open_btn.pack(side="left")
         self.name_label = ctk.CTkLabel(top, text="Noch kein Video gewählt", anchor="w",
                                        font=("Segoe UI", 12), text_color=COLOR_TEXT_MUTED)
         self.name_label.pack(side="left", padx=12, fill="x", expand=True)
 
-        self.screen = tk.Canvas(box, width=TRACK_W, height=300, bg="black", highlightthickness=0)
-        self.screen.pack(pady=(10, 6))
+        # Alles Übrige sitzt unten fest; die Vorschau bekommt den ganzen Rest und
+        # wächst mit dem Fenster (deshalb zuletzt gepackt: sie gibt auch zuerst nach).
+        controls = self._controls = ctk.CTkFrame(box, fg_color="transparent")
+        controls.pack(side="bottom", fill="x")
+        self.screen = tk.Canvas(box, width=200, height=100, bg="black", highlightthickness=0)
+        self.screen.pack(fill="both", expand=True, pady=(10, 6))
+        self.screen.bind("<Configure>", lambda _e: self._redraw())
+        self.screen.bind("<Double-Button-1>", lambda _e: self._fullscreen())
+        box = controls
 
         row = ctk.CTkFrame(box, fg_color="transparent")
         row.pack(fill="x")
@@ -91,6 +112,8 @@ class SyncWindow(ctk.CTkToplevel):
         self.start_btn.pack(side="left", padx=6)
         self.time_label = ctk.CTkLabel(row, text="", width=120, font=("Segoe UI", 11),
                                        text_color=COLOR_TEXT_MUTED)
+        self.full_btn = self._button(row, "Vollbild (F11)", self._fullscreen, 110)
+        self.full_btn.pack(side="right")
         self.time_label.pack(side="right")
         self.seek = ctk.CTkSlider(row, from_=0, to=1, height=16, progress_color=COLOR_BG_INPUT,
                                   button_color=COLOR_ACCENT, button_hover_color=COLOR_ACCENT_HOVER,
@@ -105,9 +128,10 @@ class SyncWindow(ctk.CTkToplevel):
         ctk.CTkLabel(card, text="Bild oben, Ton unten. Tonspur mit der Maus ziehen, bis es passt.",
                      font=("Segoe UI", 11), text_color=COLOR_TEXT_MUTED).pack(anchor="w", padx=10,
                                                                              pady=(6, 2))
-        self.tracks = tk.Canvas(card, width=TRACK_W, height=THUMB_H + WAVE_H + 4,
+        self.tracks = tk.Canvas(card, width=200, height=THUMB_H + WAVE_H + 4,
                                 bg="#17171b", highlightthickness=0, cursor="sb_h_double_arrow")
-        self.tracks.pack(padx=4)
+        self.tracks.pack(padx=4, fill="x")
+        self.tracks.bind("<Configure>", self._tracks_resized)
         self.tracks.bind("<Button-1>", self._drag_start)
         self.tracks.bind("<B1-Motion>", self._drag_move)
         self.tracks.bind("<ButtonRelease-1>", self._drag_end)
@@ -124,6 +148,8 @@ class SyncWindow(ctk.CTkToplevel):
                                         text_color=COLOR_TEXT_PRIMARY)
         self.shift_label.pack(expand=True)
 
+        box = self._extras = ctk.CTkFrame(box, fg_color="transparent")
+        box.pack(fill="x")
         row = ctk.CTkFrame(box, fg_color="transparent")
         row.pack(fill="x", pady=(10, 0))
         self.auto_btn = self._button(row, "Automatisch messen", self._measure, 150)
@@ -139,8 +165,10 @@ class SyncWindow(ctk.CTkToplevel):
                                        fg_color=COLOR_ACCENT)
         self.status = ctk.CTkLabel(box, text="Das Original bleibt immer unverändert.",
                                    font=("Segoe UI", 12), text_color=COLOR_TEXT_MUTED,
-                                   wraplength=TRACK_W, justify="left", anchor="w")
+                                   wraplength=MIN_W - 40, justify="left", anchor="w")
         self.status.pack(fill="x", pady=(8, 0))
+        self.bar = ctk.CTkProgressBar(box, height=12, corner_radius=RADIUS_SM,
+                                      fg_color=COLOR_BG_INPUT, progress_color=COLOR_ACCENT)
         self._show_shift()
 
     def _enable(self, on: bool):
@@ -173,14 +201,68 @@ class SyncWindow(ctk.CTkToplevel):
             pass
         if self.player is not None and self.scene is not None:
             self._show_position(self.player.position())
-        thread = self._saving()
-        if thread is not None:
-            self.say(f"Neue Datei wird geschrieben … {thread.progress() * 100:.0f} %")
-        self._job = self.after(TICK_MS, self._tick)
+        self._show_saving()
+        self._job = self.after(TICK_MS if self.player is not None else 100, self._tick)
 
     def _saving(self):
-        t = getattr(self.app, "_syncfix_thread", None)
-        return t if isinstance(t, st.ShiftThread) and t.is_alive() else None
+        t = getattr(self.app, "_shift_thread", None)
+        return t if t is not None and t.is_alive() else None
+
+    def _show_saving(self):
+        """Balken, Prozent und Restzeit, solange gespeichert wird."""
+        thread = self._saving()
+        if thread is None:
+            if self.bar.winfo_manager():
+                self.bar.pack_forget()
+                self.open_btn.configure(state="normal")
+            return
+        if not self.bar.winfo_manager():
+            self.bar.pack(fill="x", pady=(8, 2), before=self.status)
+            self.open_btn.configure(state="disabled")
+        done, left = thread.progress(), thread.time_left()
+        text = f"Video wird gespeichert: {done * 100:.0f} %" + (f", {left}" if left else "")
+        if text != self.status.cget("text"):
+            self.bar.set(done)
+            self.say(text, COLOR_TEXT_PRIMARY)
+
+    # ---- Fenstergröße --------------------------------------------------
+    def _fullscreen(self, on: bool | None = None):
+        """Vollbild: nur Vorschau, Wiedergabe und Spuren, damit das Bild groß wird."""
+        now = bool(self.attributes("-fullscreen"))
+        on = not now if on is None else on
+        if on != now:
+            self.attributes("-fullscreen", on)
+            self.full_btn.configure(text="Vollbild beenden" if on else "Vollbild (F11)")
+            if on:
+                self._top.pack_forget()
+                self._extras.pack_forget()
+            else:
+                self._top.pack(fill="x", before=self._controls)
+                self._extras.pack(fill="x")
+
+    def _redraw(self):
+        self._shown = None
+        if self.scene is not None:
+            self._show_position(self.player.position() if self.player is not None else self._at)
+
+    def _tracks_resized(self, event):
+        self._tw = max(100, event.width)
+        if self._resize_job:
+            self.after_cancel(self._resize_job)
+
+        def later():                    # erst zeichnen, wenn das Ziehen kurz ruht
+            self._resize_job = None
+            if self.scene is not None:
+                self._make_thumbs()
+                self._draw_wave()
+                self._redraw()
+        self._resize_job = self.after(120, later)
+
+    def hide(self):
+        """Während einer Aufnahme verstecken; das Hauptfenster holt es danach zurück."""
+        self._stop()
+        self._fullscreen(False)
+        self.withdraw()
 
     # ---- Datei und Ausschnitt ------------------------------------------
     def choose(self):
@@ -242,25 +324,31 @@ class SyncWindow(ctk.CTkToplevel):
     def _make_thumbs(self):
         self.tracks.delete("all")
         self._thumbs = []
-        first = tk.PhotoImage(master=self, data=self.scene.frames[0])
-        factor = max(1, round(first.height() / THUMB_H))
-        step = first.width() // factor
-        for x in range(0, TRACK_W, step):
-            frame = self.scene.frame_at(x / TRACK_W * st.SCENE_S)
-            img = tk.PhotoImage(master=self, data=frame).subsample(factor)
+        w, h = Image.open(io.BytesIO(self.scene.frames[0])).size
+        step = max(8, round(w * THUMB_H / h))
+        for x in range(0, self._tw, step):
+            img = self._photo(self.scene.frame_at(x / self._tw * st.SCENE_S), step, THUMB_H)
             self._thumbs.append(img)
             self.tracks.create_image(x, 0, image=img, anchor="nw")
-        self.tracks.create_rectangle(0, THUMB_H, TRACK_W, THUMB_H + 4, fill="#17171b", width=0)
+        self.tracks.create_rectangle(0, THUMB_H, self._tw, THUMB_H + 4, fill="#17171b", width=0)
         self.tracks.create_line(0, 0, 0, 200, fill=COLOR_WARNING, width=2, tags="head")
+
+    def _photo(self, jpeg: bytes, max_w: int, max_h: int):
+        """JPEG so groß wie möglich in max_w x max_h einpassen."""
+        img = Image.open(io.BytesIO(jpeg))
+        k = min(max_w / img.width, max_h / img.height)
+        size = max(1, round(img.width * k)), max(1, round(img.height * k))
+        img.draft("RGB", size)          # verkleinert schon beim Dekodieren: schont die CPU
+        return ImageTk.PhotoImage(img.resize(size, Image.Resampling.BILINEAR), master=self)
 
     def _draw_wave(self):
         self.tracks.delete("wave")
         if self.scene is None:
             return
         mid = THUMB_H + 4 + WAVE_H / 2
-        self.tracks.create_rectangle(0, THUMB_H + 4, TRACK_W, 300, fill="#17171b", width=0,
+        self.tracks.create_rectangle(0, THUMB_H + 4, self._tw, 300, fill="#17171b", width=0,
                                      tags="wave")
-        columns = TRACK_W // 2
+        columns = self._tw // 2
         points = []
         peaks = self.scene.peaks(columns, self.shift)
         for i, p in enumerate(peaks):
@@ -271,12 +359,15 @@ class SyncWindow(ctk.CTkToplevel):
         self.tracks.tag_raise("head")
 
     def _show_position(self, pos: float):
+        self._at = pos
         frame = self.scene.frame_at(pos)
-        if frame is not None:
-            self._image = tk.PhotoImage(master=self, data=frame)
+        w, h = self.screen.winfo_width(), self.screen.winfo_height()
+        if frame is not None and w > 1 and self._shown != (frame, w, h):
+            self._shown = (frame, w, h)
+            self._image = self._photo(frame, w, h)
             self.screen.delete("all")
-            self.screen.create_image(TRACK_W // 2, 150, image=self._image)
-        x = pos / st.SCENE_S * TRACK_W
+            self.screen.create_image(w // 2, h // 2, image=self._image)
+        x = pos / st.SCENE_S * self._tw
         self.tracks.coords("head", x, 0, x, 200)
 
     def _show_shift(self):
@@ -301,7 +392,7 @@ class SyncWindow(ctk.CTkToplevel):
     def _drag_move(self, event):
         if self._drag:
             x0, shift0 = self._drag          # nach links ziehen = Ton früher
-            self._set_shift(shift0 + (x0 - event.x) / TRACK_W * st.SCENE_S * 1000)
+            self._set_shift(shift0 + (x0 - event.x) / self._tw * st.SCENE_S * 1000)
 
     def _drag_end(self, _event):
         self._drag = None
@@ -379,37 +470,39 @@ class SyncWindow(ctk.CTkToplevel):
                 pass                    # im Player noch offen
 
     def _save(self):
-        if self.app._syncfix_active() or self.app.recorder is not None:
-            self.say("Bitte warten, bis die laufende Aufnahme fertig ist.", COLOR_WARNING)
+        if self._saving():
             return
         self._stop()
         self._enable(False)
         cut = self.cut_s if self.cut_s and self.cut_var.get() else 0.0
 
-        def finished(problem, dst):
-            self._results.put(lambda: self._saved(problem, dst))
-        # Gleicher Platz wie der Abgleich nach der Aufnahme: das Hauptfenster
-        # wartet dann beim Schließen darauf und startet keine neue Aufnahme.
-        self.app._syncfix_thread = st.ShiftThread(
-            self.path, st.output_name(self.path), self.shift, cut, finished)
-        self.app._syncfix_thread.start()
+        # Der Thread gehört dem Hauptfenster: Speichern läuft weiter, wenn dieses
+        # Fenster zugeht oder eine Aufnahme beginnt, und beim Beenden wird gewartet.
+        self.app._shift_thread = st.ShiftThread(
+            self.path, st.output_name(self.path), self.shift, cut,
+            lambda problem, dst: self.app._post_to_gui(self.app.shift_finished, problem, dst))
+        self.app._shift_thread.start()
 
-    def _saved(self, problem: str, dst: str):
-        self.app._syncfix_thread.join()
-        self._enable(True)
+    def saved(self, problem: str, dst: str):
+        """Vom Hauptfenster gemeldet: Speichern ist fertig."""
+        self.app._shift_thread.join()
+        self._show_saving()
+        self._enable(self.scene is not None)
         if problem:
             self.say(f"Speichern hat nicht geklappt: {problem}", COLOR_DANGER)
         else:
             self.say(f"✓ Gespeichert: {os.path.basename(dst)}", COLOR_SUCCESS)
-            open_file_manager(dst)
+            if self.app.recorder is None:       # nicht in eine laufende Aufnahme platzen
+                open_file_manager(dst)
 
     def close(self):
         """Fenster schließen; ein laufendes Speichern läuft im Hintergrund zu Ende."""
         self._stop()
         self._remove_clip()
         self._token += 1
-        if self._job:
-            self.after_cancel(self._job)
+        for job in (self._job, self._resize_job):
+            if job:
+                self.after_cancel(job)
         if self.app.sync_window is self:
             self.app.sync_window = None
         self.destroy()

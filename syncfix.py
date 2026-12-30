@@ -16,8 +16,9 @@ Ablauf:
      der Ton kommt, wählt das erste Schlüsselbild nach dem Marker als
      Schnittpunkt und schreibt die Datei neu:
        Bild ab Schnittpunkt unverändert kopiert (keine Neukodierung),
-       Ton ab Schnittpunkt + Verspätung, neu als AAC kodiert (genau auf
-       die Probe, nicht nur auf AAC-Rahmen).
+       Ton ab Schnittpunkt + Verspätung ebenfalls kopiert; die Schnittliste
+       der MP4-Datei macht es auf die Probe genau. Neu kodiert wird nur,
+       wenn Mikrofon und Systemton gemischt werden müssen.
      Die neue Datei wird geprüft (Bild- und Tonspur vorhanden, Dauer
      plausibel). Erst dann ersetzt sie die alte. Bei jedem Problem bleibt
      die Originalaufnahme unverändert.
@@ -120,28 +121,51 @@ def coarse_lag(flashes: list[float], beeps: list[float],
     return best
 
 
-COPY_BELOW_MS = 25              # unter einem Bild Versatz: verlustfrei und schnell kopieren
+# Tonpakete vor dem Schnitt weglassen: so stimmt die Lage auch in Playern, die die
+# Schnittliste der MP4-Datei nicht beachten (Fehler dort höchstens ein AAC-Paket, 21 ms).
+COPY_AUDIO_ARGS = ["-c:a", "copy", "-copypriorss:a", "0"]
+
+
+class FileProgress:
+    """Fortschritt 0..0,99 einer Datei, die ungefähr so groß wird wie eine andere."""
+
+    def __init__(self, src: str, tmp: str):
+        self._src, self._tmp = src, tmp
+        self._lock = threading.Lock()
+        self._writing = True
+
+    def done(self):
+        """Ab hier wird umbenannt oder gelöscht: Datei nicht mehr öffnen (Windows)."""
+        with self._lock:
+            self._writing = False
+
+    def value(self) -> float:
+        with self._lock:
+            if not self._writing:
+                return 0.99
+            try:
+                # Öffnen statt getsize: Windows meldet die Größe einer Datei, in
+                # die noch geschrieben wird, sonst teils erst nach dem Schließen.
+                with open(self._tmp, "rb") as f:
+                    size = f.seek(0, os.SEEK_END)
+                return min(0.99, size / max(1, os.path.getsize(self._src)))
+            except OSError:
+                return 0.0
 
 
 def build_fix_command(src: str, dst: str, cut_s: float, lateness_ms: int) -> list:
     """
-    Bild ab cut_s (Schlüsselbild, Stream-Kopie), Ton ab cut_s + Verspätung
-    (neu kodiert) -> beide beginnen gemeinsam bei 0.
+    Bild ab cut_s (Schlüsselbild), Ton ab cut_s + Verspätung -> beide beginnen
+    gemeinsam bei 0. Beides wird nur kopiert, das dauert auch bei langen
+    Aufnahmen Sekunden (früher wurde der ganze Ton neu kodiert: Minuten).
     """
     video_start = cut_s + SEEK_EPS_S
-    if abs(lateness_ms) <= COPY_BELOW_MS:
-        # Ton passt schon: nur den Marker abschneiden, nichts neu kodieren.
-        return [get_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", f"{video_start:.6f}", "-i", src, "-map", "0:v:0", "-map", "0:a:0",
-                "-c", "copy", "-movflags", "+faststart", dst]
     audio_start = max(0.0, cut_s + lateness_ms / 1000.0)
     return [
         get_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
         "-ss", f"{video_start:.6f}", "-i", src,
         "-ss", f"{audio_start:.6f}", "-i", src,
-        "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "copy",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *COPY_AUDIO_ARGS,
         "-movflags", "+faststart",
         dst,
     ]
@@ -334,6 +358,7 @@ class SyncFixThread(threading.Thread):
         self._cancelled = threading.Event()
         self._lock = threading.Lock()
         self._process = None
+        self._progress = FileProgress(path, self._tmp_path())
 
     def cancel(self):
         with self._lock:
@@ -350,11 +375,7 @@ class SyncFixThread(threading.Thread):
         self.cancel()
 
     def progress(self) -> float:
-        """Grober Fortschritt 0..0,99: die neue Datei wird etwa so groß wie die alte."""
-        try:
-            return min(0.99, os.path.getsize(self._tmp_path()) / max(1, os.path.getsize(self.path)))
-        except OSError:
-            return 0.0
+        return self._progress.value()
 
     def _tmp_path(self) -> str:
         root, ext = os.path.splitext(self.path)
@@ -404,6 +425,7 @@ class SyncFixThread(threading.Thread):
                 )
                 process = self._process
             _out, err = process.communicate()
+            self._progress.done()
             if self._cancelled.is_set():
                 result["reason"] = "abgebrochen"
                 return

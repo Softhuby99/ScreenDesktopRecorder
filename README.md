@@ -119,6 +119,13 @@ Anfang gemessen. Gibt es keine, die Tonspur mit der Maus oder den Pfeiltasten
 verschieben, dabei abspielen. *Im Videoplayer prüfen* öffnet 15 Sekunden im
 normalen Player. Gespeichert wird immer eine neue Datei (`…_sync.mp4`).
 
+Das Fenster lässt sich mit der Maus größer ziehen, die Vorschau wächst mit;
+*Vollbild* mit F11 oder Doppelklick auf das Bild, zurück mit Esc. Beim Speichern
+zeigen Balken, Prozent und Restzeit den Stand. Bild und Ton werden nur kopiert,
+nicht neu kodiert (Ausnahmen: der Ton ist kein AAC oder muss vorn Stille
+bekommen). Währenddessen kann eine neue Aufnahme laufen; das Fenster ist so
+lange versteckt.
+
 ## Wenn etwas dazwischenkommt
 
 - **Programm nach dem Stopp geschlossen:** der Ton-Abgleich läuft erst zu Ende
