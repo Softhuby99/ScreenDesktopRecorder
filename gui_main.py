@@ -82,6 +82,7 @@ from gui_logic import (
 )
 from gui_guide import GuideView
 from gui_mini import MiniPanel
+from gui_sync import SyncWindow
 from gui_timer import CountdownDialog, TimerControls
 from guide_logic import VIEW_EXPERT, VIEW_GUIDE, initial_system_audio
 from optimizer import (
@@ -169,6 +170,7 @@ class MainWindow(ctk.CTk):
         self._autostop: dict | None = None    # {"seconds", "action", "limit"} der Aufnahme
         self._autostop_fired = False
         self._countdown: CountdownDialog | None = None
+        self.sync_window: SyncWindow | None = None
 
         # Schließen (siehe _on_close): "schließt" erst nach Ja/Nein der
         # Rückfrage; _close_dialog_open schützt die offene Rückfrage vor
@@ -458,7 +460,31 @@ class MainWindow(ctk.CTk):
         # Mikrofon-Vorschau synchron (siehe _on_audio_source_change).
         self.audio_var.trace_add("write", self._on_audio_source_change)
 
+        self._build_sync_card(scroll)
         self._build_optimize_card(scroll)
+
+    def _build_sync_card(self, parent):
+        card = self._make_card(parent)
+        self._card_title(card, "Ton und Bild angleichen (nachträglich)")
+        ctk.CTkLabel(
+            card, text="Für Videos, bei denen der Ton nicht zum Bild passt: automatisch "
+                       "messen oder die Tonspur von Hand verschieben. Das Original "
+                       "bleibt erhalten.",
+            font=("Segoe UI", 10), text_color=COLOR_TEXT_MUTED,
+            anchor="w", wraplength=410, justify="left",
+        ).pack(fill="x", padx=14, pady=(0, 10))
+        ctk.CTkButton(
+            card, text="Video öffnen und angleichen", height=36, corner_radius=RADIUS_SM,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=("Segoe UI", 12, "bold"), command=self.open_sync_window,
+        ).pack(fill="x", padx=14, pady=(0, 14))
+
+    def open_sync_window(self):
+        """Fenster zum nachträglichen Angleichen (siehe gui_sync.py), höchstens eins."""
+        if self.sync_window is None:
+            self.sync_window = SyncWindow(self)
+        self.sync_window.after(100, self.sync_window.lift)
+        self.sync_window.focus()
 
     def _build_optimize_card(self, parent):
         """
@@ -2086,6 +2112,8 @@ class MainWindow(ctk.CTk):
         )
         self._autostop, self._autostop_fired = autostop, False
         self._capture_lost_at = None
+        if self.sync_window is not None:
+            self.sync_window.close()
         # Standby/Bildschirm-Aus würden die Bildaufnahme abbrechen.
         auto_stop.keep_awake(True)
         self.recorder.start()
@@ -2815,26 +2843,46 @@ class MainWindow(ctk.CTk):
         Originaldatei bleibt unverändert).
         """
         skip = []
+        bar = text = None
         overlay = getattr(self, "_close_overlay", None)
         if overlay is not None:
             try:
-                overlay.geometry("440x190")
+                overlay.title("Bitte warten")
+                w, h = 460, 230
+                x = (overlay.winfo_screenwidth() - w) // 2
+                overlay.geometry(f"{w}x{h}+{x}+{overlay.winfo_screenheight() // 3}")
                 for child in overlay.winfo_children():
                     child.destroy()
                 ctk.CTkLabel(
-                    overlay, font=("Segoe UI", 14), text_color=COLOR_TEXT_PRIMARY,
-                    text="Ton wird noch synchronisiert …\nBei langen Aufnahmen dauert das "
-                         "einige Minuten.\nDas Programm schließt danach von selbst.",
-                ).pack(expand=True, fill="both", padx=20, pady=(20, 8))
+                    overlay, text="Aufnahme wird noch fertiggestellt",
+                    font=("Segoe UI", 18, "bold"), text_color=COLOR_TEXT_PRIMARY,
+                ).pack(pady=(22, 4))
+                text = ctk.CTkLabel(
+                    overlay, font=("Segoe UI", 12), text_color=COLOR_TEXT_MUTED,
+                    text="Ton und Bild werden angeglichen.\n"
+                         "Das Programm schließt danach von selbst.")
+                text.pack()
+                bar = ctk.CTkProgressBar(overlay, height=12, corner_radius=RADIUS_SM,
+                                         fg_color=COLOR_BG_INPUT, progress_color=COLOR_ACCENT)
+                bar.set(0)
+                bar.pack(fill="x", padx=28, pady=(16, 16))
                 ctk.CTkButton(
-                    overlay, text="Sofort schließen (Ton bleibt versetzt)", height=34,
+                    overlay, text="Trotzdem sofort schließen (Ton bleibt versetzt)", height=32,
                     corner_radius=RADIUS_SM, fg_color=COLOR_BG_INPUT, hover_color=COLOR_BG_HOVER,
                     font=("Segoe UI", 12), command=lambda: skip.append(True),
-                ).pack(pady=(0, 18))
+                ).pack()
             except Exception:
-                pass
+                bar = None
         while self._syncfix_active() and not skip:
             self._syncfix_thread.join(timeout=0.05)
+            if bar is not None:
+                try:
+                    done = self._syncfix_thread.progress()
+                    bar.set(done)
+                    text.configure(text=f"Ton und Bild werden angeglichen: {done * 100:.0f} %\n"
+                                        "Das Programm schließt danach von selbst.")
+                except Exception:
+                    bar = None
             self._pump_events()
 
     def _begin_closing(self, overlay_text: str):

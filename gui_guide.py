@@ -376,6 +376,11 @@ class GuideView(ctk.CTkFrame):
             fg_color="transparent", hover_color=COLOR_BG_HOVER, text_color=COLOR_TEXT_MUTED,
             font=("Segoe UI", 11), corner_radius=RADIUS_MD, command=self.restart_setup,
         ).pack(pady=(18, 0))
+        ctk.CTkButton(
+            self.body, text="Ton passt nicht zum Bild? Vorhandenes Video angleichen", height=30,
+            fg_color="transparent", hover_color=COLOR_BG_HOVER, text_color=COLOR_TEXT_MUTED,
+            font=("Segoe UI", 11), corner_radius=RADIUS_MD, command=self.app.open_sync_window,
+        ).pack(pady=(4, 0))
         self._nav()
 
     def _choose_kind(self, audio_only: bool):

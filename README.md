@@ -66,6 +66,8 @@ installiert alle Abhängigkeiten sowie PyInstaller und baut
 | `guide_images.py` | Bilder des Assistenten (erzeugt mit `tools/guide-bilder/erzeugen.js`) |
 | `auto_stop.py` | Aufnahme-Timer: Dauer, Restzeit, Herunterfahren/Ruhemodus (GUI-frei) |
 | `gui_timer.py` | Timer-Einstellzeile und abbrechbarer Countdown |
+| `sync_tool.py` | Versatz in vorhandenen Videos messen und beheben (GUI-frei) |
+| `gui_sync.py` | Fenster dazu: Vorschau, Bild- und Tonspur |
 | `gui_mini.py` | Schwebendes Mini-Bedienfeld während der Aufnahme |
 | `gui_widgets.py` | Wiederverwendbare UI-Bausteine (z. B. der bunte Pegelbalken) |
 | `benchmark.py` | Automatischer Performance-Test (Thread) |
@@ -98,6 +100,14 @@ Nach dem Start führt der Assistent Schritt für Schritt zur Aufnahme.
   vom eigentlichen Inhalt nichts weggeschnitten wird.
 - **Experten-Ansicht** (Knopf oben rechts) zeigt alle Einstellungen wie bisher.
   Die zuletzt benutzte Ansicht wird gemerkt.
+
+## Ton und Bild nachträglich angleichen
+
+*Was möchtest du aufnehmen? → Vorhandenes Video angleichen* oder Karte in der
+Experten-Ansicht. Beim Öffnen wird der Versatz automatisch an den Pieptönen am
+Anfang gemessen. Gibt es keine, die Tonspur mit der Maus oder den Pfeiltasten
+verschieben, dabei abspielen. *Im Videoplayer prüfen* öffnet 15 Sekunden im
+normalen Player. Gespeichert wird immer eine neue Datei (`…_sync.mp4`).
 
 ## Wenn etwas dazwischenkommt
 

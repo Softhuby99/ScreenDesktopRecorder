@@ -180,6 +180,17 @@ def open_file_manager(path: str) -> None:
         pass
 
 
+def open_with_default_app(path: str) -> None:
+    """Datei im zugeordneten Programm öffnen (Video -> Videoplayer)."""
+    try:
+        if IS_WINDOWS:
+            os.startfile(path)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["open" if IS_MACOS else "xdg-open", path])
+    except Exception:
+        pass
+
+
 def get_default_videos_dir() -> str:
     """
     Ermittelt den Standard-Videoordner des Nutzers.

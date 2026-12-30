@@ -341,6 +341,13 @@ class SyncFixThread(threading.Thread):
     def kill(self):
         self.cancel()
 
+    def progress(self) -> float:
+        """Grober Fortschritt 0..0,99: die neue Datei wird etwa so groß wie die alte."""
+        try:
+            return min(0.99, os.path.getsize(self._tmp_path()) / max(1, os.path.getsize(self.path)))
+        except OSError:
+            return 0.0
+
     def _tmp_path(self) -> str:
         root, ext = os.path.splitext(self.path)
         return f"{root}.sync-tmp{ext or '.mp4'}"
