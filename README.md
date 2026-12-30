@@ -101,6 +101,16 @@ Nach dem Start führt der Assistent Schritt für Schritt zur Aufnahme.
 - **Experten-Ansicht** (Knopf oben rechts) zeigt alle Einstellungen wie bisher.
   Die zuletzt benutzte Ansicht wird gemerkt.
 
+## Gemeinsame Uhr für Bild und Systemton (Windows)
+
+FFmpeg startet den Ton vor dem Bild, in der Datei beginnen aber beide bei 0.
+Deshalb meldet die Bildquelle die Uhrzeit ihres ersten Bildes, und
+`loopback.py` ordnet jeden Tonblock nach seiner Ankunftszeit ein. Läuft die
+Soundkarte etwas anders als die Systemuhr, wird ab 30 ms nachgestellt. Der
+Sync-Marker prüft das Ergebnis; passt es, wird er nur noch ohne Neukodierung
+abgeschnitten. Im Log steht "gemeinsame Uhr mit dem Bild (Bild startete …)".
+Eine Pause erscheint im Video als Standbild ohne Ton.
+
 ## Ton und Bild nachträglich angleichen
 
 *Was möchtest du aufnehmen? → Vorhandenes Video angleichen* oder Karte in der

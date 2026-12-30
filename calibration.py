@@ -768,6 +768,7 @@ class CalibrationThread(threading.Thread):
         system_args = None
         if system:
             self._loopback = self._loopback_factory()
+            self._loopback.wait_for_picture = True
             system_args = self._loopback.start()
         cmd = build_record_command(
             path, fps=str(s.get("fps", "30")), encoder=s.get("encoder", "libx264"),
@@ -792,7 +793,11 @@ class CalibrationThread(threading.Thread):
         def read_stderr():
             try:
                 for raw in iter(process.stderr.readline, b""):
-                    stderr_tail.append(raw.decode("utf-8", errors="ignore").rstrip())
+                    line = raw.decode("utf-8", errors="ignore").rstrip()
+                    stderr_tail.append(line)
+                    clock = getattr(self._loopback, "on_ffmpeg_line", None)
+                    if clock is not None:
+                        clock(line)
                     del stderr_tail[:-10]
             except Exception:
                 pass

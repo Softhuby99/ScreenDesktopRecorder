@@ -102,6 +102,23 @@ class WithFfmpeg(unittest.TestCase):
             self.assertFalse(st.measure(short, info["size"])["ok"])       # Marker ist weg
             self.assertAlmostEqual(st.video_info(short)["duration"], 24 - res["cut_s"], delta=0.7)
 
+    def test_fast_cut_after_recording_keeps_sync(self):
+        # Mit gemeinsamer Uhr passt der Ton schon: Marker nur noch verlustfrei abschneiden.
+        import calibration
+        import syncfix
+        src, dst = str(self.dir / "f.mp4"), str(self.dir / "f2.mp4")
+        make_video(src, 0)
+        cmd = syncfix.build_fix_command(src, dst, 4.0, 12)
+        self.assertNotIn("aac", cmd)
+        subprocess.run(cmd, check=True)
+        frames, _ = calibration.read_video_info(dst, st.marker_crop(640, 360), max_seconds=3)
+        flashes = calibration.flash_onsets(frames)
+        beeps = calibration.read_audio_onsets(dst, max_seconds=3)
+        self.assertEqual((len(flashes), len(beeps)), (2, 2))
+        for f, b in zip(flashes, beeps):
+            self.assertAlmostEqual(f, b, delta=0.035)
+        self.assertIn("aac", syncfix.build_fix_command(src, dst, 4.0, 60))
+
     def test_no_marker(self):
         src = self.dir / "ohne.mp4"
         make_video(src, 0, marker=False, seconds=9)

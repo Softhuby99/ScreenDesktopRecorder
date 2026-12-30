@@ -323,6 +323,7 @@ class RecorderThread(threading.Thread):
             if self.settings.get("system_audio"):
                 try:
                     self._loopback = self._loopback_factory()
+                    self._loopback.wait_for_picture = not self.settings.get("audio_only")
                     system_args = self._loopback.start()
                 except LoopbackUnavailable as exc:
                     self._loopback = None
@@ -470,6 +471,9 @@ class RecorderThread(threading.Thread):
                     )):
                         self._capture_failure = line
                     self._check_capture_lost(line)
+                    clock = getattr(self._loopback, "on_ffmpeg_line", None)
+                    if clock is not None:
+                        clock(line)
                     self._stderr_buffer.append(line)
                     if len(self._stderr_buffer) > 40:
                         self._stderr_buffer.pop(0)

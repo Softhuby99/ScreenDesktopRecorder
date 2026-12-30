@@ -149,4 +149,6 @@ SYSTEM_GAIN_MAX = 2.0
 SYSTEM_GAIN_DEFAULT = 1.0
 SYSTEM_GAIN_STEPS = 19
 # Schlüssel des Systemtons im Versatz-Speicher (neben den Mikrofon-IDs)
-SYSTEM_OFFSET_KEY = "__systemton__"
+# Neuer Name seit der gemeinsamen Uhr (loopback.py): früher gemessene Werte
+# glichen den Startversatz aus, den es nicht mehr gibt.
+SYSTEM_OFFSET_KEY = "__systemton_uhr__"

@@ -313,6 +313,12 @@ def _should_use_ddagrab(
     return check_ddagrab_available()
 
 
+# setpts-Ausdruck: lässt die Zeitstempel, wie sie sind, und schreibt beim ersten
+# Bild die Uhrzeit (Unix, Mikrosekunden) als Warnung (24) nach stderr. Daran
+# richtet loopback.LoopbackSource den Systemton aus.
+PICTURE_CLOCK_EXPR = r"setpts=PTS+0*if(eq(N\,0)\,print(RTCTIME\,24)\,0)"
+
+
 def build_video_filter_args(use_ddagrab: bool) -> list:
     """
     Filter, die NUR bei ddagrab nötig sind: dessen Bilder liegen im
@@ -328,7 +334,7 @@ def build_video_input_args(
     mode_region: bool, region: tuple | None, fps: str,
     screen_size: tuple[int, int] | None = None,
     use_ddagrab: bool = False,
-    wallclock_sync: bool = False,
+    wallclock_sync: bool = False, picture_clock: bool = False,
 ) -> list:
     """
     Baut die Video-Eingabeparameter für den jeweiligen Screen-Grabber.
@@ -365,7 +371,10 @@ def build_video_input_args(
             # Desktop) - solche Bereiche filtert build_record_command
             # vorher heraus und nimmt dann gdigrab.
             opts += [f"video_size={w}x{h}", f"offset_x={x}", f"offset_y={y}"]
-        return [*sync_args, "-f", "lavfi", "-i", "ddagrab=" + ":".join(opts)]
+        source = "ddagrab=" + ":".join(opts)
+        if picture_clock:
+            source += "," + PICTURE_CLOCK_EXPR
+        return [*sync_args, "-f", "lavfi", "-i", source]
 
     # ---------------- WINDOWS: gdigrab (Rückfallebene) -------------------
     if IS_WINDOWS:
@@ -787,6 +796,7 @@ def build_record_command(
         cmd += build_video_input_args(
             mode_region, region, fps, screen_size=screen_size,
             use_ddagrab=use_ddagrab, wallclock_sync=wallclock_sync,
+            picture_clock=has_system,
         )
 
     has_audio = bool(audio_device) or audio_only or has_system
@@ -810,6 +820,8 @@ def build_record_command(
     # Muss VOR den Encoder-Optionen stehen: holt die GPU-Bilder von
     # ddagrab in den Hauptspeicher (bei gdigrab/x11grab leer).
     cmd += build_video_filter_args(use_ddagrab)
+    if has_system and IS_WINDOWS and not audio_only and not use_ddagrab:
+        cmd += ["-vf", PICTURE_CLOCK_EXPR]      # gdigrab: erst hier möglich, etwas ungenauer
     cmd += build_output_args(
         encoder, preset, has_audio, audio_only=audio_only, gain=gain, denoise=denoise,
         fps=fps, wallclock_sync=wallclock_sync, audio_filters=not has_system,

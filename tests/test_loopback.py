@@ -1,5 +1,7 @@
+import os
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -9,40 +11,69 @@ from unittest import mock
 import loopback as lb
 from ffmpeg_utils import build_mix_filter, build_record_command
 
+FFMPEG = os.environ.get("TEST_FFMPEG", "ffmpeg")
 
-class PacedBufferTest(unittest.TestCase):
+
+class TimedBufferTest(unittest.TestCase):
+    """1000 Hz mono: 1 Frame = 1 ms = 2 Byte; Blöcke kommen am Ende ihrer 10 ms an."""
+
     def setUp(self):
-        self.b = lb.PacedBuffer(rate=1000, channels=2)     # 4 Byte je Frame
+        self.b = lb.TimedBuffer(rate=1000, channels=1)
 
-    def test_silence_until_primed(self):
-        self.b.push(b"\x01" * 4 * 20)                       # 20 ms < 50 ms Vorpuffer
-        self.assertEqual(self.b.take(10), bytes(40))
-        self.assertEqual(self.b.silence_frames, 10)
+    def feed(self, start_ms, end_ms, value=1, late_ms=0, speed=1.0):
+        for t in range(start_ms, end_ms, 10):
+            self.b.push(bytes([value, 0]) * 10, (t + 10) / 1000 * speed + late_ms / 1000)
 
-    def test_data_after_priming_then_pad(self):
-        self.b.push(b"\x01" * 4 * 60)
-        out = self.b.take(100)
-        self.assertEqual(out[:240], b"\x01" * 240)
-        self.assertEqual(out[240:], bytes(160))
-        self.assertEqual(self.b.silence_frames, 40)
+    @staticmethod
+    def first(data, value=1):
+        return data[::2].find(bytes([value]))
 
-    def test_drops_excess(self):
-        self.b.push(b"\x02" * 4 * 300)                      # 300 ms > 250 ms
-        self.assertEqual(self.b.dropped_frames, 250)
-        self.assertEqual(len(self.b.take(50)), 200)
+    def test_history_is_cut_at_origin(self):
+        self.feed(0, 500, 1)
+        self.feed(500, 600, 2)
+        self.b.begin(0.5)                      # Bild startet bei 500 ms
+        self.assertEqual(self.b.take(100), b"\x02\x00" * 100)
 
-    def test_drops_split_start_vs_running(self):
-        self.b.push(b"\x02" * 4 * 300)                      # vor dem Start
-        self.b.running = True
-        self.b.push(b"\x02" * 4 * 250)                      # während der Aufnahme
-        self.assertEqual(self.b.dropped_start_frames, 250)
-        self.assertEqual(self.b.dropped_running_frames, 250)
-        self.assertEqual(self.b.dropped_frames, 500)
+    def test_sound_after_silence_lands_at_its_time(self):
+        self.b.begin(0.0)
+        out = self.b.take(300)                 # nichts gekommen: Stille
+        self.feed(400, 500)
+        out += self.b.take(200)
+        self.assertEqual(self.first(out), 400)
+        self.assertEqual(self.b.silence_frames, 400)
+
+    def test_jitter_and_stall_lose_nothing(self):
+        self.b.begin(0.0)
+        self.feed(0, 1000)
+        self.feed(1000, 1100, 2, late_ms=120)  # ein Schwung kommt verspätet
+        self.feed(1100, 9000, 3)               # FFmpeg nimmt lange nichts ab
+        out = self.b.take(9000)
+        self.assertEqual((self.first(out, 2), self.first(out, 3)), (1000, 1100))
+        self.assertEqual(self.b.dropped_frames + self.b.adjusted_frames, 0)
+
+    def test_clock_drift_stays_small(self):
+        for speed in (0.999, 1.001):           # Soundkarte 0,1 % zu schnell/langsam
+            self.b = lb.TimedBuffer(rate=1000, channels=1)
+            self.b.begin(0.0)
+            out = bytearray()
+            for block in range(6000):          # 60 s in 10-ms-Blöcken, Marke alle 5 s
+                now = (block + 1) * 0.01 * speed
+                self.b.push(bytes([2 if block % 500 == 0 else 1, 0]) * 10, now)
+                due = int((now - 0.15) * 1000) - len(out) // 2
+                if due > 0:
+                    out += self.b.take(due)
+            flat = bytes(out[::2])
+            for k in range(1, 12):
+                want = k * 5000 * speed
+                got = flat.find(b"\x02", int(want) - 100)
+                self.assertAlmostEqual(got, want, delta=45)
+            self.assertGreater(self.b.adjusted_frames, 0)
 
     def test_clear(self):
-        self.b.push(b"\x01" * 4 * 60)
+        self.b.begin(0.0)
+        self.feed(0, 60)
         self.b.clear()
-        self.assertEqual(self.b.take(10), bytes(40))
+        self.assertEqual(self.b.take(10), bytes(20))
 
 
 class FakeBackend:
@@ -76,7 +107,9 @@ class LoopbackSourceTest(unittest.TestCase):
         self.assertEqual(args[:6], ["-f", "s16le", "-ar", "1000", "-ac", "1"])
         self.assertIn("-probesize", args)
         c = self._connect(args)
-        be.on_data(b"\x05\x00" * 200)                        # 200 ms echter Ton
+        for _ in range(20):
+            be.on_data(b"\x05\x00" * 10)                      # 200 ms echter Ton
+            time.sleep(0.01)
         got = b""
         deadline = time.monotonic() + 0.6
         while time.monotonic() < deadline:
@@ -86,7 +119,7 @@ class LoopbackSourceTest(unittest.TestCase):
             except socket.timeout:
                 pass
         # Ca. 0,6 s * 1000 Frames * 2 Byte, lückenlos (Stille aufgefüllt)
-        self.assertGreater(len(got), 900)
+        self.assertGreater(len(got), 1000)
         self.assertLess(len(got), 1500)
         self.assertIn(b"\x05\x00" * 50, got)
         src.stop()
@@ -114,24 +147,39 @@ class LoopbackSourceTest(unittest.TestCase):
                 pass
         self.assertNotIn(b"\x07\x00", got)
 
-    def test_start_phase_then_running_in_summary(self):
+    def test_picture_clock_line(self):
+        src = lb.LoopbackSource(backend=FakeBackend(), clock=lambda: 100.0)
+        now = time.time()
+        src.on_ffmpeg_line("[aist#0:0/pcm_s16le @ 01] Guessed Channel Layout: stereo")
+        src.on_ffmpeg_line("1234567890123456.000000")          # keine plausible Uhrzeit
+        self.assertFalse(src._picture_seen.is_set())
+        src.on_ffmpeg_line(f"[Eval @ 0x7f] {int((now - 0.5) * 1e6)}.000000")
+        self.assertAlmostEqual(src._picture_at, 99.5, delta=0.05)
+
+    def test_without_picture_clock_recording_still_runs(self):
         be = FakeBackend(rate=1000)
-        with mock.patch.object(lb, "START_PHASE_S", 0.2):
-            src = lb.LoopbackSource(backend=be)
-            args = src.start()
+        with mock.patch.object(lb, "PICTURE_TIMEOUT_S", 0.2):
+            src = lb.LoopbackSource(backend=be, wait_for_picture=True)
+            c = self._connect(src.start())
             self.addCleanup(src.stop)
-            be.on_data(b"\x01\x00" * 400)                    # Rückstau vor dem Verbinden
-            c = self._connect(args)
-            time.sleep(0.4)
-            self.assertTrue(src._buffer.running)
-            c.settimeout(0.1)
-            try:
-                c.recv(65536)
-            except socket.timeout:
-                pass
-        s = src.summary()
-        self.assertIn("verworfen beim Start 350 ms", s)
-        self.assertIn("während der Aufnahme 0 ms", s)
+            time.sleep(0.6)
+        self.assertGreater(len(c.recv(65536)), 600)
+        self.assertIn("keine gemeinsame Uhr", src.summary())
+
+    def test_pause_with_picture_is_silence(self):
+        # Die Bildquelle stempelt nach der Uhr: der Ton muss in der Pause weiterlaufen.
+        be = FakeBackend(rate=1000)
+        src = lb.LoopbackSource(backend=be, wait_for_picture=True)
+        self._connect(src.start())
+        self.addCleanup(src.stop)
+        src.on_ffmpeg_line(f"{int(time.time() * 1e6)}.000000")
+        time.sleep(0.3)
+        src.pause()
+        before = src.sent_frames
+        be.on_data(b"\x07\x00" * 100)
+        time.sleep(0.4)
+        self.assertAlmostEqual(src.sent_frames - before, 400, delta=80)
+        self.assertEqual(src._buffer.silence_frames, src.sent_frames)
 
     def test_unavailable(self):
         src = lb.LoopbackSource(backend=FakeBackend(fail="kein WASAPI"))
@@ -194,6 +242,25 @@ class CommandTest(unittest.TestCase):
     def test_no_source_at_all_rejected(self):
         with self.assertRaises(ValueError):
             build_record_command("o.m4a", "30", "libx264", "ultrafast", audio_only=True)
+
+
+class PictureClockCommandTest(unittest.TestCase):
+    ARGS = ["-f", "s16le", "-i", "tcp://127.0.0.1:1"]
+
+    def build(self, ddagrab, **kw):
+        import ffmpeg_utils as f
+        with mock.patch.object(f, "IS_WINDOWS", True), \
+                mock.patch.object(f, "_should_use_ddagrab", return_value=ddagrab):
+            return f.build_record_command("o.mp4", "30", "libx264", "veryfast", **kw)
+
+    def test_only_with_system_audio(self):
+        from ffmpeg_utils import PICTURE_CLOCK_EXPR as expr
+        cmd = self.build(True, system_audio_args=self.ARGS)
+        self.assertTrue(any(a.startswith("ddagrab=") and a.endswith("," + expr) for a in cmd))
+        self.assertEqual(cmd.count("-vf"), 1)
+        cmd = self.build(False, system_audio_args=self.ARGS)
+        self.assertEqual(cmd[cmd.index("-vf") + 1], expr)
+        self.assertNotIn("RTCTIME", " ".join(self.build(True, audio_device="Mikro")))
 
 
 class RecorderLoopbackTest(unittest.TestCase):
@@ -270,6 +337,85 @@ class EndToEndTest(unittest.TestCase):
             onsets = c.read_audio_onsets(out)
         self.assertEqual(len(onsets), 1)
         self.assertAlmostEqual(onsets[0], 1.0, delta=0.35)
+
+
+class PictureClockTest(unittest.TestCase):
+    """Echtes FFmpeg: Bildquelle startet 0,7 s nach dem Ton, trotzdem kein Versatz."""
+
+    def record(self, wait=True):
+        import array
+        import math
+        import os
+        import tempfile
+        from ffmpeg_utils import PICTURE_CLOCK_EXPR
+        be = FakeBackend(rate=48000, channels=2)
+        src = lb.LoopbackSource(backend=be, wait_for_picture=wait)
+        args = src.start()
+        self.addCleanup(src.stop)
+        stop = threading.Event()
+        beeps = []
+
+        def feed():                             # WASAPI: in Stille kommen keine Daten
+            t0, n = time.time(), 0
+            while not stop.is_set():
+                n += 1
+                time.sleep(max(0.0, t0 + n * 0.01 - time.time()))
+                if n % 100 < 10:                # jede Sekunde 0,1 s Piepton
+                    if n % 100 == 0:
+                        beeps.append(t0 + (n - 1) * 0.01)
+                    a = array.array("h")
+                    for i in range(480):
+                        v = int(12000 * math.sin(2 * math.pi * i / 48))
+                        a.extend((v, v))
+                    be.on_data(a.tobytes())
+        threading.Thread(target=feed, daemon=True).start()
+        slow = socket.socket()                  # zweiter Eingang, der erst spät antwortet
+        slow.bind(("127.0.0.1", 0))
+        slow.listen(1)
+        self.addCleanup(slow.close)
+
+        def answer():
+            conn, _ = slow.accept()
+            time.sleep(0.7)
+            try:
+                conn.sendall(struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 0x7fffffff, b"WAVE",
+                                         b"fmt ", 16, 1, 1, 8000, 16000, 2, 16,
+                                         b"data", 0x7ffffff0) + bytes(16000 * 8))
+            except OSError:
+                pass
+        threading.Thread(target=answer, daemon=True).start()
+        fd, out = tempfile.mkstemp(suffix=".mp4")
+        os.close(fd)
+        self.addCleanup(os.remove, out)
+        proc = subprocess.Popen(
+            [FFMPEG, "-hide_banner", "-loglevel", "warning", "-y", *args,
+             "-f", "wav", "-i", f"tcp://127.0.0.1:{slow.getsockname()[1]}",
+             "-f", "lavfi", "-i", "testsrc2=r=30:s=320x180,realtime," + PICTURE_CLOCK_EXPR,
+             "-map", "0:a", "-map", "2:v", "-c:v", "libx264", "-preset", "ultrafast",
+             "-fps_mode", "cfr", "-r", "30", "-c:a", "aac", "-t", "5", out],
+            stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        picture = []
+        for raw_line in proc.stderr:
+            line = raw_line.decode(errors="ignore").rstrip()
+            src.on_ffmpeg_line(line)
+            m = lb._PICTURE_CLOCK_RE.search(line)
+            if m:
+                picture.append(int(m.group(1)) / 1e6)
+        self.assertEqual(proc.wait(timeout=20), 0)
+        stop.set()
+        self.assertEqual(len(picture), 1)
+        import calibration as c
+        with mock.patch.object(c, "get_ffmpeg_path", return_value=FFMPEG):
+            onsets = c.read_audio_onsets(out)
+        self.assertGreaterEqual(len(onsets), 3)
+        want = [b - picture[0] for b in beeps]
+        errors = [min((o - w for w in want), key=abs) for o in onsets[1:]]
+        return max(errors, key=abs), src.summary()
+
+    def test_no_offset_with_picture_clock(self):
+        error, summary = self.record()
+        self.assertLess(abs(error), 0.03, summary)
+        self.assertIn("gemeinsame Uhr mit dem Bild", summary)
 
 
 class InputQueueOptionTest(unittest.TestCase):

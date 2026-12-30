@@ -120,12 +120,20 @@ def coarse_lag(flashes: list[float], beeps: list[float],
     return best
 
 
+COPY_BELOW_MS = 25              # unter einem Bild Versatz: verlustfrei und schnell kopieren
+
+
 def build_fix_command(src: str, dst: str, cut_s: float, lateness_ms: int) -> list:
     """
     Bild ab cut_s (Schlüsselbild, Stream-Kopie), Ton ab cut_s + Verspätung
     (neu kodiert) -> beide beginnen gemeinsam bei 0.
     """
     video_start = cut_s + SEEK_EPS_S
+    if abs(lateness_ms) <= COPY_BELOW_MS:
+        # Ton passt schon: nur den Marker abschneiden, nichts neu kodieren.
+        return [get_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{video_start:.6f}", "-i", src, "-map", "0:v:0", "-map", "0:a:0",
+                "-c", "copy", "-movflags", "+faststart", dst]
     audio_start = max(0.0, cut_s + lateness_ms / 1000.0)
     return [
         get_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
