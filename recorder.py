@@ -53,12 +53,14 @@ class RecorderThread(threading.Thread):
     :param on_error:   Callback(message: str)
     """
 
-    def __init__(self, settings: dict, on_started=None, on_stopped=None, on_error=None):
+    def __init__(self, settings: dict, on_started=None, on_stopped=None, on_error=None,
+                 on_capture_lost=None):
         super().__init__(daemon=True)
         self.settings = settings
         self.on_started = on_started
         self.on_stopped = on_stopped
         self.on_error = on_error
+        self.on_capture_lost = on_capture_lost
 
         self._process: subprocess.Popen | None = None
         self._ps_process: psutil.Process | None = None
@@ -86,6 +88,8 @@ class RecorderThread(threading.Thread):
         self.command: list[str] = []
         self._stderr_thread = None
         self._capture_failure = ""
+        # Aufnahmezeit (s), zu der die Bildquelle abbrach - None = lief durch
+        self.capture_lost_at: float | None = None
 
         # Uhr (in Tests austauschbar)
         self._clock = time.monotonic
@@ -465,11 +469,28 @@ class RecorderThread(threading.Thread):
                         "nothing was encoded", "conversion failed",
                     )):
                         self._capture_failure = line
+                    self._check_capture_lost(line)
                     self._stderr_buffer.append(line)
                     if len(self._stderr_buffer) > 40:
                         self._stderr_buffer.pop(0)
         except Exception:
             pass
+
+    def _check_capture_lost(self, line: str):
+        """
+        Bildquelle mitten in der Aufnahme weg (Sperrbildschirm, Standby,
+        Admin-Abfrage ...): FFmpeg beendet dann nur diese Eingabe, nimmt den
+        Ton weiter auf und endet mit Code 0 - ohne diese Prüfung fiele das
+        erst beim Ansehen auf.
+        """
+        text = line.lower()
+        if self.capture_lost_at is not None or self._stop_event.is_set():
+            return
+        if "acquirenextframe failed" in text or (
+                "error during demuxing" in text
+                and any(src in text for src in ("/lavfi", "/gdigrab", "/x11grab"))):
+            self.capture_lost_at = self.get_elapsed()
+            self._emit(self.on_capture_lost)
 
     def _graceful_stop(self) -> bool:
         """

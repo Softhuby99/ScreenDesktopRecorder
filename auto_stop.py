@@ -126,9 +126,8 @@ def perform(action: str) -> None:
 
 def keep_awake(on: bool) -> None:
     """
-    Windows: Standby und Bildschirm-Aus während einer Timer-Aufnahme
-    verhindern (sonst bricht eine unbeaufsichtigte Aufnahme ab bzw. wird
-    schwarz). Gilt je Thread - an und aus im selben (GUI-)Thread aufrufen.
+    Windows: Standby und Bildschirm-Aus während einer Aufnahme
+    verhindern (Windows entzieht der Bildaufnahme sonst den Bildschirm). Gilt je Thread - an und aus im selben (GUI-)Thread aufrufen.
     """
     if not IS_WINDOWS:
         return

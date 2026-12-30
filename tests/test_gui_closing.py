@@ -171,7 +171,8 @@ def make_window(**overrides):
         ns.status.append(text)
 
     ns._set_status = _set_status
-    bind(ns, "_on_close", "_begin_closing", "_discard_recording", "_post_to_gui", "_run_posted")
+    bind(ns, "_on_close", "_begin_closing", "_discard_recording", "_post_to_gui", "_run_posted",
+         "_syncfix_active", "_wait_for_syncfix", "_sync_before_close")
     for key, value in overrides.items():
         setattr(ns, key, value)
     return ns

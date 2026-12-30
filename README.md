@@ -99,6 +99,15 @@ Nach dem Start führt der Assistent Schritt für Schritt zur Aufnahme.
 - **Experten-Ansicht** (Knopf oben rechts) zeigt alle Einstellungen wie bisher.
   Die zuletzt benutzte Ansicht wird gemerkt.
 
+## Wenn etwas dazwischenkommt
+
+- **Programm nach dem Stopp geschlossen:** der Ton-Abgleich läuft erst zu Ende
+  (Hinweisfenster, dort auch "Sofort schließen").
+- **Bild bricht ab** (Sperrbildschirm, Administrator-Abfrage ...): das kleine
+  Bedienfeld warnt sofort, Log und Abschlussmeldung nennen den Zeitpunkt. Der
+  Ton läuft weiter; für neues Bild die Aufnahme stoppen und neu starten.
+- Unter Windows bleiben PC und Bildschirm während jeder Aufnahme wach.
+
 ## Aufnahme-Timer
 
 Bei Bedarf einschalten (nach jedem Programmstart aus): Dauer von 1 Minute bis
@@ -110,7 +119,6 @@ Bei Bedarf einschalten (nach jedem Programmstart aus): Dauer von 1 Minute bis
 - Nach einem Stopp von Hand oder einem Fehler bleibt der PC an.
 - Heruntergefahren wird ohne Zwang: Programme mit ungespeicherten Daten
   können es anhalten.
-- Unter Windows bleiben PC und Bildschirm während der Timer-Aufnahme wach.
 - Bietet der PC keinen Energiesparmodus, wird der Ruhezustand benutzt.
 
 ## Video- und Audio-Tab (Experten-Ansicht)

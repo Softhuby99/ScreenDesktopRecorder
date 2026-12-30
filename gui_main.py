@@ -1913,7 +1913,7 @@ class MainWindow(ctk.CTk):
         Ausgabe) - so steht es auch dann drin, wenn die App gerade schließt
         und _post_to_gui den GUI-Auftrag verwirft.
         """
-        self._set_status("Ton wird mit dem Bild synchronisiert ...", COLOR_TEXT_MUTED)
+        self._set_status("Ton wird synchronisiert – bei langen Aufnahmen einige Minuten …", COLOR_TEXT_MUTED)
 
         def finished(res):
             self._append_recording_log(log_path, describe_fix(res))
@@ -2082,10 +2082,12 @@ class MainWindow(ctk.CTk):
             on_started=lambda: self._post_to_gui(self._on_recording_started),
             on_stopped=lambda p, s: self._post_to_gui(self._on_recording_stopped, p, s),
             on_error=lambda m: self._post_to_gui(self._on_recording_error, m),
+            on_capture_lost=lambda: self._post_to_gui(self._on_capture_lost),
         )
         self._autostop, self._autostop_fired = autostop, False
-        if autostop:
-            auto_stop.keep_awake(True)
+        self._capture_lost_at = None
+        # Standby/Bildschirm-Aus würden die Bildaufnahme abbrechen.
+        auto_stop.keep_awake(True)
         self.recorder.start()
 
         self._set_status("Aufnahme wird gestartet ...", COLOR_ACCENT)
@@ -2120,21 +2122,39 @@ class MainWindow(ctk.CTk):
         """"Jetzt loslegen" im Mini-Bedienfeld, verschwindet von selbst wieder."""
         if self._closing or panel is None or panel is not self.mini_panel:
             return      # Aufnahme inzwischen gestoppt (oder schon die nächste)
+        if self._picture_lost():
+            return      # die Warnung bleibt stehen
         panel.set_hint("✓  Jetzt loslegen", COLOR_SUCCESS)
         if self._autostop and self.recorder is not None:
             self._autostop["limit"] = self.recorder.get_elapsed() + self._autostop["seconds"]
 
         def clear():
-            if panel is self.mini_panel:
+            if panel is self.mini_panel and not self._picture_lost():
                 panel.set_hint("")
                 if self._autostop:
                     self._autostop["show"] = True   # ab jetzt Restzeit statt Hinweis
                     self._show_remaining()
         self.after(GO_HINT_SHOW_MS, clear)
 
+    def _picture_lost(self) -> bool:
+        return getattr(self.recorder, "capture_lost_at", None) is not None
+
+    def _on_capture_lost(self):
+        """Bildquelle abgebrochen, nur der Ton läuft weiter: sofort deutlich zeigen."""
+        if self._closing or self.mini_panel is None or self.recorder is None:
+            return
+        self.mini_panel.set_hint("⚠ Bild weg! Bitte Stopp, dann neu starten", COLOR_DANGER)
+
+    @staticmethod
+    def _lost_text(seconds: float) -> str:
+        m, s = divmod(int(seconds), 60)
+        return f"{m // 60}:{m % 60:02d}:{s:02d}" if m >= 60 else f"{m:02d}:{s:02d}"
+
     # ---- Aufnahme-Timer (siehe auto_stop.py) ----------------------------
     def _show_remaining(self):
         stop = self._autostop
+        if self._picture_lost():
+            return
         if stop and stop.get("show") and self.mini_panel and self.recorder:
             self.mini_panel.set_hint(
                 auto_stop.remaining_text(stop["limit"] - self.recorder.get_elapsed(),
@@ -2267,9 +2287,9 @@ class MainWindow(ctk.CTk):
         self.lift()
         self.recorder = None
         self._resume_meters()
-        if self._autostop:
-            auto_stop.keep_awake(False)
+        self._capture_lost_at = getattr(rec, "capture_lost_at", None)
         if not success:
+            auto_stop.keep_awake(False)       # sonst erst nach dem Ton-Abgleich
             self._autostop_fired = False      # nach einem Fehler bleibt der PC an
 
         # IMMER ein Log schreiben - unabhaengig von Erfolg oder Fehler.
@@ -2328,6 +2348,7 @@ class MainWindow(ctk.CTk):
     def _finish_saved(self, path: str, elapsed: float, log_path, requested_fps: float,
                       audio_offset_ms: int, fix_result: dict | None = None):
         """Gespeicherte Aufnahme: Status, Diagnose, Rückfrage 'Ordner öffnen'."""
+        auto_stop.keep_awake(False)
         if self._closing:
             return
         try:
@@ -2344,10 +2365,22 @@ class MainWindow(ctk.CTk):
         # Video-Encoder) verarbeiten könnten.
         if not self._active_audio_only:
             self._set_optimize_file(path)
-        self._start_diagnosis(path, elapsed, log_path, requested_fps,
-                              self._recording_had_audio, audio_offset_ms)
+        lost = getattr(self, "_capture_lost_at", None)
+        if lost is None:        # sonst käme dieselbe Warnung ein zweites Mal
+            self._start_diagnosis(path, elapsed, log_path, requested_fps,
+                                  self._recording_had_audio, audio_offset_ms)
+        else:
+            self._set_status(f"⚠ Gespeichert, aber das Bild brach nach {self._lost_text(lost)} ab",
+                             COLOR_WARNING)
         if self._autostop_saved():
             return
+        if lost is not None:
+            messagebox.showwarning(
+                "Bild abgebrochen",
+                f"Windows hat die Bildaufnahme nach {self._lost_text(lost)} unterbrochen. "
+                "Ab da enthält die Datei höchstens noch Ton.\n\n"
+                "Typische Auslöser: Bildschirm gesperrt, Standby, geänderte Auflösung "
+                "oder eine Administrator-Abfrage.")
         sync_line = ""
         if fix_result is not None:
             if fix_result.get("fixed"):
@@ -2439,7 +2472,11 @@ class MainWindow(ctk.CTk):
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write(f"ScreenRec Pro v{APP_VERSION} [{BUILD_STAMP}]\n")
                 f.write(f"Zeitpunkt:      {datetime.now().isoformat(timespec='seconds')}\n")
-                f.write(f"Ergebnis:       {'OK' if success else 'FEHLGESCHLAGEN'}\n")
+                lost = getattr(self, "_capture_lost_at", None)
+                f.write("Ergebnis:       " + (
+                    "FEHLGESCHLAGEN" if not success else
+                    "OK" if lost is None else
+                    f"UNVOLLSTÄNDIG - Bild nach {self._lost_text(lost)} abgebrochen") + "\n")
                 f.write(f"Aufnahmedauer:  {elapsed_seconds:.1f}s\n")
                 f.write(f"Datei:          {os.path.basename(video_path)} ({size_info})\n")
                 f.write(f"Aufnahmeverfahren: {self._capture_method_from(command)}\n")
@@ -2734,7 +2771,8 @@ class MainWindow(ctk.CTk):
                     # Bestehendes Verhalten: aktivitätsbasierte Finalisierung
                     # bis FINALIZE_MAX_SECONDS + 15 s, danach force_kill.
                     self._wait_for_recorder_shutdown(rec)
-                    self._write_closing_log(rec)
+                    log_path = self._write_closing_log(rec)
+                    self._sync_before_close(rec, log_path)
                 finally:
                     self._finish_close(wait_recorder=False)
                 return
@@ -2747,9 +2785,57 @@ class MainWindow(ctk.CTk):
                 self._finish_close(wait_recorder=False)
             return
 
+        if self._syncfix_active():
+            # Nicht abbrechen: ohne den Abgleich bliebe der Ton versetzt und
+            # der Marker im Video. Das Fenster schließt danach von selbst.
+            self._begin_closing("Ton wird noch synchronisiert …")
+            try:
+                self._wait_for_syncfix()
+            finally:
+                self._finish_close(wait_recorder=True)
+            return
+
         # Keine laufende Aufnahme: ohne Rückfrage schließen.
         self._begin_closing("Wird beendet …")
         self._finish_close(wait_recorder=True)
+
+    def _sync_before_close(self, rec, log_path):
+        """Schließen mit "Ja": auch diese Aufnahme noch synchronisieren (bzw. mischen)."""
+        if not rec.success or getattr(self, "_active_audio_only", False):
+            return
+        if getattr(self, "_separate_tracks", False) or (
+                getattr(self, "_marker_plan", None) and getattr(self, "_marker_end_s", None)):
+            self._run_syncfix(rec.output_path, log_path, lambda *_: None)
+            self._wait_for_syncfix()
+
+    def _wait_for_syncfix(self):
+        """
+        Pumpend warten, bis der Ton-Abgleich fertig ist oder der Nutzer
+        "Sofort schließen" wählt (dann bricht _finish_close ihn ab; die
+        Originaldatei bleibt unverändert).
+        """
+        skip = []
+        overlay = getattr(self, "_close_overlay", None)
+        if overlay is not None:
+            try:
+                overlay.geometry("440x190")
+                for child in overlay.winfo_children():
+                    child.destroy()
+                ctk.CTkLabel(
+                    overlay, font=("Segoe UI", 14), text_color=COLOR_TEXT_PRIMARY,
+                    text="Ton wird noch synchronisiert …\nBei langen Aufnahmen dauert das "
+                         "einige Minuten.\nDas Programm schließt danach von selbst.",
+                ).pack(expand=True, fill="both", padx=20, pady=(20, 8))
+                ctk.CTkButton(
+                    overlay, text="Sofort schließen (Ton bleibt versetzt)", height=34,
+                    corner_radius=RADIUS_SM, fg_color=COLOR_BG_INPUT, hover_color=COLOR_BG_HOVER,
+                    font=("Segoe UI", 12), command=lambda: skip.append(True),
+                ).pack(pady=(0, 18))
+            except Exception:
+                pass
+        while self._syncfix_active() and not skip:
+            self._syncfix_thread.join(timeout=0.05)
+            self._pump_events()
 
     def _begin_closing(self, overlay_text: str):
         """
@@ -2824,7 +2910,8 @@ class MainWindow(ctk.CTk):
     def _write_closing_log(self, rec):
         """Aufnahmeprotokoll nach dem Ja-Pfad (der normale Stopp-Callback entfällt)."""
         try:
-            self._write_recording_log(
+            self._capture_lost_at = getattr(rec, "capture_lost_at", None)
+            return self._write_recording_log(
                 rec.output_path, list(rec._stderr_buffer), list(rec.command),
                 rec.get_capture_seconds(), bool(rec.success),
             )
